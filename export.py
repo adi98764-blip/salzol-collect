@@ -71,16 +71,31 @@ def main():
             if code in top:
                 promos.setdefault(code, {})[key] = [desc, minq, dprice, drate, isclub, (end or "").strip()]
     json.dump(promos, open(os.path.join(out, "promos.json"), "w", encoding="utf-8"), ensure_ascii=False, separators=(",", ":"))
-    # price history for the most common products: {barcode: {date: [median, min, stores]}}
+    # price history for the most common products: {barcode: {date: [index_price, min, stores]}}
+    # Like for like: each day's move is the median change of the branches that sold the product on both days,
+    # chained from the first day's median. A chain or branch that enters or leaves the data does not look like a
+    # price change (a plain national median jumped whenever the mix of branches changed).
     import datetime, statistics
     since = (datetime.date.fromisoformat(day) - datetime.timedelta(days=a.hist_days)).isoformat()
     hist = {}
     for c in cat[:a.hist_top]:
         by = {}
-        for d, pr in con.execute("SELECT date, price FROM prices WHERE barcode=? AND date>=? AND price>0", (c["code"], since)):
-            by.setdefault(d, []).append(pr)
-        if by:
-            hist[c["code"]] = {d: [round(statistics.median(v), 2), min(v), len(v)] for d, v in sorted(by.items())}
+        for d, ch, sid, pr in con.execute("SELECT date, chain_id, store_id, price FROM prices WHERE barcode=? AND date>=? AND price>0", (c["code"], since)):
+            by.setdefault(d, {})[(ch, sid)] = pr
+        if not by:
+            continue
+        out_h, prev, level = {}, None, None
+        for d in sorted(by):
+            now = by[d]
+            if level is None:
+                level = statistics.median(now.values())
+            else:
+                common = [k for k in now if k in prev]
+                if len(common) >= 10:
+                    level *= statistics.median(now[k] / prev[k] for k in common)
+            out_h[d] = [round(level, 2), min(now.values()), len(now)]
+            prev = now
+        hist[c["code"]] = out_h
     json.dump(hist, open(os.path.join(out, "history.json"), "w", encoding="utf-8"), separators=(",", ":"))
     # shrinkflation: same barcode, same chain, a newer smaller package {barcode: [old_qty, new_qty, unit, since]}
     shrink = {}
@@ -88,11 +103,18 @@ def main():
         rows = con.execute("SELECT barcode, chain_id, qty, unit, first_seen FROM sizes WHERE barcode IN (SELECT barcode FROM sizes GROUP BY barcode, chain_id HAVING COUNT(*)>1) ORDER BY barcode, chain_id, first_seen").fetchall()
     except sqlite3.OperationalError:
         rows = []
+    # Only a believable change: the same chain, at most a third smaller, seen for at least 3 days, and not
+    # contradicted by a size written in the product's own name (a wrong size in one file is common).
+    names = dict(con.execute("SELECT barcode, name FROM products"))
+    num = lambda t: {float(x) for x in re.findall(r"\d+(?:\.\d+)?", (t or "").replace(",", "."))}
+    settled = (datetime.date.fromisoformat(day) - datetime.timedelta(days=2)).isoformat()
     prev = {}
     for code, chain, q, unit, d in rows:
         k = (code, chain, unit)
-        if k in prev and q < prev[k] * 0.98 and code in keep:
-            shrink[code] = [prev[k], q, unit, d]
+        if k in prev and code in keep and prev[k] * 0.66 <= q < prev[k] * 0.98 and d <= settled:
+            in_name = num(names.get(code))
+            if not in_name or any(abs(x - q) <= max(0.5, q * 0.002) for x in in_name):
+                shrink[code] = [prev[k], q, unit, d]
         prev[k] = q
     json.dump(shrink, open(os.path.join(out, "shrink.json"), "w", encoding="utf-8"), ensure_ascii=False, separators=(",", ":"))
     json.dump(stores, open(os.path.join(out, "stores.json"), "w", encoding="utf-8"), ensure_ascii=False)
