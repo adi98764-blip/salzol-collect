@@ -1,0 +1,9 @@
+salzol.db
+salzol.db.gz
+*.part-*
+dumps/
+site_data/
+site_data.tgz
+collect.log
+logging.log
+__pycache__/

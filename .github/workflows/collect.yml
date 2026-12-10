@@ -1,0 +1,65 @@
+name: collect-prices
+on:
+  schedule:
+    - cron: "17 1 * * *"   # every night, 03:17/04:17 Israel time (off the busy :00/:30 minutes)
+  workflow_dispatch:
+    inputs:
+      chains:
+        description: "Only these chains (space separated), empty = all"
+        required: false
+        default: ""
+      test:
+        description: "Test run: collect and print counts, do not save to the release"
+        required: false
+        default: "false"
+permissions:
+  contents: write
+jobs:
+  collect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    steps:
+      - name: Free disk space
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      - run: pip install -r requirements.txt
+      - name: Restore price history
+        run: |
+          # history is kept as dated parts (salzol-YYYYMMDDHHMM.db.gz.part-NN): GitHub allows 2 GiB per release file
+          latest=$(gh release view history --json assets -q '.assets[].name' 2>/dev/null | grep -oE '^salzol-[0-9]{8,12}\.db\.gz' | sort -u | tail -1 || true)
+          if [ -n "$latest" ]; then
+            gh release download history --pattern "$latest.part-*" --clobber
+            cat "$latest".part-* > salzol.db.gz && rm -f "$latest".part-*
+          else
+            gh release download history --pattern salzol.db.gz --clobber || true
+          fi
+          [ -f salzol.db.gz ] && gunzip -f salzol.db.gz || true
+        env: {GH_TOKEN: "${{ github.token }}"}
+      - name: Download and load today's files
+        env: {IL_PROXY: "${{ secrets.IL_PROXY }}"}
+        run: timeout 240m python collect.py ${{ github.event.inputs.chains && format('--chains {0}', github.event.inputs.chains) || '--skip YAYNO_BITAN_AND_CARREFOUR SUPER_PHARM HAZI_HINAM VICTORY_NEW_SOURCE MAHSANI_ASHUK_NEW_SOURCE HET_COHEN_NEW_SOURCE NETIV_HASED' }} 2>&1 | tee collect.log
+      - name: Chains blocked outside Israel, from the Open Israeli Supermarkets daily dataset
+        if: ${{ always() && !github.event.inputs.chains }}
+        run: timeout 60m python kaggle_import.py 2>&1 | tee -a collect.log
+      - name: Export site data
+        if: always()
+        run: python export.py
+      - name: Save history and site data
+        if: always() && github.event.inputs.test != 'true'
+        run: |
+          tar czf site_data.tgz site_data
+          gh release view history >/dev/null 2>&1 || gh release create history --title "Price history" --notes "Updated nightly"
+          # upload today's history under a new dated name first, then remove older copies, so a failed upload never loses data
+          stamp=salzol-$(date -u +%Y%m%d%H%M).db.gz
+          gzip -c salzol.db | split -b 1500m -d -a 2 - "$stamp.part-"
+          rm -f salzol.db
+          gh release upload history "$stamp".part-* site_data.tgz --clobber
+          for a in $(gh release view history --json assets -q '.assets[].name'); do
+            case "$a" in
+              salzol.db.gz|salzol-*.db.gz.part-*) [ -f "$a" ] || gh release delete-asset history "$a" -y ;;
+            esac
+          done
+          grep -h "files=" collect.log 2>/dev/null || true
+        env: {GH_TOKEN: "${{ github.token }}"}
