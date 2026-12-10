@@ -55,7 +55,10 @@ jobs:
           stamp=salzol-$(date -u +%Y%m%d%H%M).db.gz
           gzip -c salzol.db | split -b 1500m -d -a 2 - "$stamp.part-"
           rm -f salzol.db
-          gh release upload history "$stamp".part-* site_data.tgz --clobber
+          # GitHub sometimes answers 500 on uploads: retry each upload a few times
+          up() { for i in 1 2 3 4; do gh release upload history "$@" --clobber && return 0; echo "upload failed, retry $i"; sleep $((i*20)); done; return 1; }
+          up "$stamp".part-*
+          up site_data.tgz
           for a in $(gh release view history --json assets -q '.assets[].name'); do
             case "$a" in
               salzol.db.gz|salzol-*.db.gz.part-*) [ -f "$a" ] || gh release delete-asset history "$a" -y ;;
