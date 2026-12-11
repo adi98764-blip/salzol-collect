@@ -13,16 +13,18 @@ on:
         required: false
         default: "false"
 permissions:
-  contents: write
+  contents: read
 jobs:
   collect:
     runs-on: ubuntu-latest
     timeout-minutes: 330
+    permissions:
+      contents: write   # release upload/delete-asset and the keepalive commit
     steps:
       - name: Free disk space
         run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with: {python-version: "3.12"}
       - run: pip install -r requirements.txt
       - name: Restore price history
@@ -38,8 +40,17 @@ jobs:
           [ -f salzol.db.gz ] && gunzip -f salzol.db.gz || true
         env: {GH_TOKEN: "${{ github.token }}"}
       - name: Download and load today's files
-        env: {IL_PROXY: "${{ secrets.IL_PROXY }}"}
-        run: timeout 240m python collect.py ${{ github.event.inputs.chains && format('--chains {0}', github.event.inputs.chains) || '--skip YAYNO_BITAN_AND_CARREFOUR SUPER_PHARM HAZI_HINAM VICTORY_NEW_SOURCE MAHSANI_ASHUK_NEW_SOURCE HET_COHEN_NEW_SOURCE NETIV_HASED' }} 2>&1 | tee collect.log
+        env:
+          IL_PROXY: ${{ secrets.IL_PROXY }}
+          CHAINS: ${{ github.event.inputs.chains }}
+        run: |
+          if [ -n "$CHAINS" ]; then
+            [[ "$CHAINS" =~ ^[A-Z0-9_\ ]+$ ]] || { echo "bad chains input"; exit 1; }
+            ARGS="--chains $CHAINS"
+          else
+            ARGS="--skip YAYNO_BITAN_AND_CARREFOUR SUPER_PHARM HAZI_HINAM VICTORY_NEW_SOURCE MAHSANI_ASHUK_NEW_SOURCE HET_COHEN_NEW_SOURCE NETIV_HASED"
+          fi
+          timeout 240m python collect.py $ARGS 2>&1 | tee collect.log
       - name: Chains blocked outside Israel, from the Open Israeli Supermarkets daily dataset
         if: ${{ always() && !github.event.inputs.chains }}
         run: timeout 60m python kaggle_import.py 2>&1 | tee -a collect.log
@@ -66,3 +77,15 @@ jobs:
           done
           grep -h "files=" collect.log 2>/dev/null || true
         env: {GH_TOKEN: "${{ github.token }}"}
+      - name: Keep the schedule alive (GitHub turns off cron in public repos after 60 days without activity)
+        if: github.event_name == 'schedule'
+        run: |
+          last=$(git log -1 --format=%ct)
+          if [ $(( $(date +%s) - last )) -gt $((40*86400)) ]; then
+            date -u +%F > .github/keepalive
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add .github/keepalive
+            git commit -m "keepalive $(date -u +%F)"
+            git push
+          fi
