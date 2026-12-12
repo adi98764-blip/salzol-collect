@@ -120,15 +120,35 @@ def upd_of(r):
 
 SEEN_SIZE = set()  # one size row per chain+barcode per run (package size history, for shrinkflation)
 
+def store_from_name(name):
+    """Store id from a transparency file name, e.g. PriceFull7290055700007-001-400-20261210-060000.gz -> "400".
+    Same rule as israeli_prices.chains.base.parse_filename: the last segment before the date when at least
+    two segments precede it, or the only one for per-store files. None when the name has another layout."""
+    m = re.match(r"^(?:Price|Promo)(?:Full)?\d{13}-(.+?)(?:\.(?:gz|xml|zip))?$", os.path.basename(name or ""), re.I)
+    if not m:
+        return None
+    seg = m.group(1).split("-")
+    i = next((j for j, x in enumerate(seg) if len(x) in (8, 12) and x.isdigit()), None)
+    if i is None or i == 0 or not seg[i - 1].isdigit():
+        return None
+    return seg[i - 1].lstrip("0") or "0"
+
 def load_prices(con, path, day):
     n = 0
+    # Carrefour's converted branches (400-473) keep their old StoreId inside the file; the file name carries the
+    # id that the Stores file uses (rxradar/israeli-prices docs/chains.md). Without this ~55 Carrefour branches
+    # had prices under ids that no Stores row knows, and the site dropped them.
+    fname_sid = store_from_name(path)
     for h, r in records(path, {"item", "product"}):
         code = r.get("itemcode")
         price = num(r.get("itemprice"))
         if not code or price is None:
             continue
         chain = h.get("chainid") or r.get("chainid") or ""
-        sid = (h.get("storeid") or r.get("storeid") or "").lstrip("0") or "0"
+        xml_sid = (h.get("storeid") or r.get("storeid") or "").lstrip("0") or "0"
+        sid = fname_sid or xml_sid
+        if n == 0 and fname_sid and fname_sid != xml_sid:
+            print(f"  ~ {os.path.basename(path)}: store {xml_sid} inside the file, {fname_sid} in its name (using the name)", file=sys.stderr)
         name = r.get("itemname") or r.get("manufactureritemdescription") or ""
         con.execute("INSERT OR REPLACE INTO prices VALUES(?,?,?,?,?,?,?,?)", (day, chain, sid, code, name, price,
             num(r.get("unitofmeasureprice")), upd_of(r)))
@@ -161,7 +181,9 @@ def load_promos(con, path, day):
     return n
 
 # Download layer: israeli-prices (MIT, https://github.com/rxradar/israeli-prices).
-# Folder names keep the old scraper names so the nightly log and the data check read the same.
+# Folder names keep the old il-supermarket-scraper names so the nightly log and the data check read the same.
+# "meshnat-yosef" is the Bina portal ktshivuk (old MESHMAT_YOSEF_2) and "city-market" is the Bina portal
+# citymarketkiryatgat (old CITY_MARKET_KIRYATGAT); CITY_MARKET_SHOPS/MESHMAT_YOSEF_1 were other portals.
 SLUG_DIR = {
     "shufersal": "SHUFERSAL", "super-pharm": "SUPER_PHARM", "wolt": "WOLT", "carrefour": "YAYNO_BITAN_AND_CARREFOUR",
     "hatzi-hinam": "HAZI_HINAM", "rami-levy": "RAMI_LEVY", "tiv-taam": "TIV_TAAM", "yochananof": "YOHANANOF",
@@ -169,13 +191,18 @@ SLUG_DIR = {
     "politzer": "POLIZER", "stop-market": "STOP_MARKET", "fresh-market": "FRESH_MARKET_AND_SUPER_DOSH",
     "salach-dabach": "SALACH_DABACH", "super-yuda": "SUPER_YUDA", "yellow": "YELLOW", "good-pharm": "GOOD_PHARM",
     "super-bareket": "BAREKET", "king-store": "KING_STORE", "maayan-2000": "MAAYAN_2000",
-    "meshnat-yosef": "MESHMAT_YOSEF_1", "shefa-birkat-hashem": "SHEFA_BARCART_ASHEM", "shuk-hayir": "SHUK_AHIR",
-    "super-sapir": "SUPER_SAPIR", "zol-vebegadol": "ZOL_VEBEGADOL", "city-market": "CITY_MARKET_SHOPS",
+    "meshnat-yosef": "MESHMAT_YOSEF_2", "shefa-birkat-hashem": "SHEFA_BARCART_ASHEM", "shuk-hayir": "SHUK_AHIR",
+    "super-sapir": "SUPER_SAPIR", "zol-vebegadol": "ZOL_VEBEGADOL", "city-market": "CITY_MARKET_KIRYATGAT",
     "victory": "VICTORY_NEW_SOURCE", "mahsanei-hashuk": "MAHSANI_ASHUK_NEW_SOURCE", "het-cohen": "HET_COHEN_NEW_SOURCE",
+    "nativ-hahesed": "NETIV_HASED",  # not implemented in israeli-prices 0.3.1; mapped so --skip NETIV_HASED keeps working
 }
 DIR_SLUG = {v: k for k, v in SLUG_DIR.items()}
 PER_CHAIN_SECONDS = 20 * 60
 DOWNLOAD_THREADS = 4
+# Portals keep listing the last PriceFull of branches that closed months ago (Shufersal, Yellow, Super Yuda,
+# Yochananof): such a file is not today's price. Files older than this are left out.
+MAX_FILE_AGE_DAYS = 3
+FILE_CHAIN_RE = re.compile(r"^[A-Za-z]+(\d{13})-")
 
 def all_chains():
     import israeli_prices as ilp
@@ -204,17 +231,28 @@ def download(dump_dir, chains):
             if time.time() - t0 > PER_CHAIN_SECONDS:
                 print(f"  ! {slug}: time limit, skipped {ft.value}", file=sys.stderr); break
             best = {}
+            old = 0
+            too_old = dt.datetime.now() - dt.timedelta(days=MAX_FILE_AGE_DAYS)
             try:
                 for r in ad.iter_files(file_type=ft):  # newest first
                     if time.time() - t0 > PER_CHAIN_SECONDS:
                         break
-                    k = r.store_id or ""
+                    if ft != T.STORES and r.published_at and r.published_at.replace(tzinfo=None) < too_old:
+                        old += 1
+                        continue
+                    if ft == T.STORES:
+                        # one portal can serve several chain ids (City Market: 7290058266241 and 7290058288090),
+                        # each with its own Stores file: keep the newest Stores file of every chain id
+                        m = FILE_CHAIN_RE.match(r.name)
+                        k = m.group(1) if m else ""
+                    else:
+                        k = r.store_id or ""
                     if k not in best:
                         best[k] = r
-                    if ft == T.STORES:
-                        break
             except Exception as e:
                 print(f"  ! list {slug} {ft.value}: {e}", file=sys.stderr)
+            if old:
+                print(f"  ! {slug} {ft.value}: {old} files older than {MAX_FILE_AGE_DAYS} days left out", file=sys.stderr)
             todo = list(best.values())
             if len(todo) <= 1:
                 fetch_all(slug, client, ad, todo, dump_dir, t0)

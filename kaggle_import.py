@@ -51,14 +51,32 @@ def stamp(file_name):
     m = re.search(r"-(\d{8})-?(\d{4,6})?", file_name or "")
     return (m.group(1) + (m.group(2) or "")) if m else ""
 
+# The dataset keeps every branch's last file, also of branches that closed long ago: older files are not today's price
+MAX_FILE_AGE_DAYS = 5
+
+def store_of(r):
+    """The store id from the file name when it has one: Carrefour's converted branches (400-473) keep their old
+    StoreId inside the file, and only the id in the file name matches the Stores file."""
+    return collect.store_from_name(r.get("file_name")) or (r.get("storeid") or "").lstrip("0") or "0"
+
 def newest_files(path):
+    """The newest file of every branch, leaving out branches whose newest file is more than MAX_FILE_AGE_DAYS
+    older than the newest file of the whole chain (closed branches). Relative to the chain, not to today,
+    so a day when the dataset itself is late does not drop the whole chain (the data check reports that)."""
     best = {}
     for r in rows(path):
-        k = (r["chainid"], r["storeid"].lstrip("0") or "0")
+        k = (r["chainid"], store_of(r))
         s = stamp(r["file_name"])
         if s >= best.get(k, ("", ""))[0]:
             best[k] = (s, r["file_name"])
-    return {v[1] for v in best.values()}
+    top = max((v[0][:8] for v in best.values() if v[0]), default="")
+    oldest = ""
+    if top:
+        oldest = (dt.datetime.strptime(top, "%Y%m%d") - dt.timedelta(days=MAX_FILE_AGE_DAYS)).strftime("%Y%m%d")
+    old = [k for k, v in best.items() if v[0] and v[0][:8] < oldest]
+    if old:
+        print(f"  ! {os.path.basename(path)}: {len(old)} branches with files older than {oldest} left out", file=sys.stderr)
+    return {v[1] for k, v in best.items() if k not in set(old)}
 
 def walk(o, out):
     if isinstance(o, dict):
@@ -103,7 +121,7 @@ def load_chain(con, scraper, folder, suffix, day, max_promo_mb):
             if r["file_name"] not in keep: continue
             code, price = r.get("itemcode"), collect.num(r.get("itemprice"))
             if not code or price is None: continue
-            chain, sid = r["chainid"], r["storeid"].lstrip("0") or "0"
+            chain, sid = r["chainid"], store_of(r)
             name = r.get("itemname") or r.get("manufactureitemdescription") or ""
             con.execute("INSERT OR REPLACE INTO prices VALUES(?,?,?,?,?,?,?,?)", (day, chain, sid, code, name, price,
                 collect.num(r.get("unitofmeasureprice")), (r.get("priceupdatetime") or "").replace(".000", "") or None))
@@ -137,7 +155,7 @@ def load_chain(con, scraper, folder, suffix, day, max_promo_mb):
                 try: walk(json.loads(r.get("groups") or "{}"), g)
                 except ValueError: pass
                 con.execute("INSERT OR REPLACE INTO promos VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", (day, r["chainid"],
-                    r["storeid"].lstrip("0") or "0", r["promotionid"], r.get("promotiondescription"),
+                    store_of(r), r["promotionid"], r.get("promotiondescription"),
                     (r.get("promotionstartdatetime") or "").replace("T", " ").replace(".000", ""),
                     (r.get("promotionenddatetime") or "").replace("T", " ").replace(".000", ""),
                     collect.num(g.get("minqty")), collect.num(g.get("maxqty")), collect.num(g.get("discountedprice")),
