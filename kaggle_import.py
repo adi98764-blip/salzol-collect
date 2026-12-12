@@ -154,14 +154,14 @@ def load_chain(con, scraper, folder, suffix, day, max_promo_mb):
                 g = {}
                 try: walk(json.loads(r.get("groups") or "{}"), g)
                 except ValueError: pass
-                con.execute("INSERT OR REPLACE INTO promos VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", (day, r["chainid"],
+                con.execute(collect.PROMO_INSERT, (day, r["chainid"],
                     store_of(r), r["promotionid"], r.get("promotiondescription"),
                     (r.get("promotionstartdatetime") or "").replace("T", " ").replace(".000", ""),
                     (r.get("promotionenddatetime") or "").replace("T", " ").replace(".000", ""),
                     collect.num(g.get("minqty")), collect.num(g.get("maxqty")), collect.num(g.get("discountedprice")),
                     collect.num(g.get("discountrate")), collect.num(g.get("minpurchaseamount") or g.get("minpurchaseamnt")),
                     r.get("clubid") or g.get("clubid"), 1 if (r.get("additionaliscoupon") or "") in ("1", "true") else 0,
-                    ",".join(g.get("codes", []))))
+                    ",".join(g.get("codes", [])), r.get("rewardtype") or g.get("rewardtype") or None))
                 n += 1
             stats["promo"] = [len(keep), n, 0]
             con.commit(); os.remove(p)
@@ -178,6 +178,7 @@ def main():
     a = ap.parse_args()
     con = sqlite3.connect(a.db)
     con.executescript(collect.SCHEMA)
+    collect.migrate(con)
     now = dt.datetime.now().isoformat(timespec="seconds")
     for scraper in (a.chains or BLOCKED):
         folder, suffix = BLOCKED[scraper]

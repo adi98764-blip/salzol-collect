@@ -24,13 +24,24 @@ CREATE TABLE IF NOT EXISTS prices(date TEXT, chain_id TEXT, store_id TEXT, barco
   unit_price REAL, updated_at TEXT, PRIMARY KEY(date, chain_id, store_id, barcode));
 CREATE TABLE IF NOT EXISTS promos(date TEXT, chain_id TEXT, store_id TEXT, promo_id TEXT, description TEXT,
   start TEXT, end TEXT, min_qty REAL, max_qty REAL, discounted_price REAL, discount_rate REAL, min_purchase REAL,
-  club_id TEXT, coupon INTEGER, barcodes TEXT, PRIMARY KEY(date, chain_id, store_id, promo_id));
+  club_id TEXT, coupon INTEGER, barcodes TEXT, reward_type TEXT, PRIMARY KEY(date, chain_id, store_id, promo_id));
 CREATE TABLE IF NOT EXISTS sizes(barcode TEXT, chain_id TEXT, qty REAL, unit TEXT, first_seen TEXT,
   PRIMARY KEY(barcode, chain_id, qty, unit));
 CREATE TABLE IF NOT EXISTS runs(date TEXT, chain TEXT, kind TEXT, files INTEGER, rows INTEGER, errors INTEGER, finished_at TEXT);
 CREATE INDEX IF NOT EXISTS ix_prices_barcode ON prices(barcode, date);
 CREATE INDEX IF NOT EXISTS ix_prices_store ON prices(chain_id, store_id, date);
 """
+
+PROMO_COLS = ("date, chain_id, store_id, promo_id, description, start, end, min_qty, max_qty, discounted_price, "
+              "discount_rate, min_purchase, club_id, coupon, barcodes, reward_type")
+PROMO_INSERT = f"INSERT OR REPLACE INTO promos({PROMO_COLS}) VALUES({','.join('?' * 16)})"
+
+def migrate(con):
+    """Add the columns that newer versions keep to a database made by an older version (history is kept for months)."""
+    have = {r[1] for r in con.execute("PRAGMA table_info(promos)")}
+    if "reward_type" not in have:  # RewardType of the promotion (1 = discounted price, 2 = discount rate, ...)
+        con.execute("ALTER TABLE promos ADD COLUMN reward_type TEXT")
+    con.commit()
 
 def low(tag):
     return tag.rsplit("}", 1)[-1].lower()
@@ -172,11 +183,11 @@ def load_promos(con, path, day):
         chain = h.get("chainid") or ""
         sid = (h.get("storeid") or "").lstrip("0") or "0"
         codes = r.get("_codes") or ([r["itemcode"]] if r.get("itemcode") else [])
-        con.execute("INSERT OR REPLACE INTO promos VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", (day, chain, sid, pid,
+        con.execute(PROMO_INSERT, (day, chain, sid, pid,
             r.get("promotiondescription"), (r.get("promotionstartdate") or "") + " " + (r.get("promotionstarthour") or ""),
             (r.get("promotionenddate") or "") + " " + (r.get("promotionendhour") or ""), num(r.get("minqty")), num(r.get("maxqty")),
             num(r.get("discountedprice")), num(r.get("discountrate")), num(r.get("minpurchaseamnt") or r.get("minpurchaseamount")),
-            r.get("clubid"), 1 if r.get("iscoupon") in ("1", "true") else 0, ",".join(codes)))
+            r.get("clubid"), 1 if r.get("iscoupon") in ("1", "true") else 0, ",".join(codes), r.get("rewardtype") or None))
         n += 1
     return n
 
@@ -340,6 +351,7 @@ def main():
     os.makedirs(dump_dir, exist_ok=True)
     con = sqlite3.connect(DB)
     con.executescript(SCHEMA)
+    migrate(con)
     if a.load_only:
         load_dir(con, dump_dir, a.date)
     else:

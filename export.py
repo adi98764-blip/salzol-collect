@@ -2,15 +2,58 @@
 סל זול - export the latest prices for the website.
 Writes site_data/:
   meta.json       date, counts
-  stores.json     every branch: key, chain, name, city, address
+  stores.json     every branch: key, chain, name, city, address (+ "eilat": 1 for branches in Eilat, no VAT)
   catalog.json    products sold in at least --min-stores branches
   city/<n>.json   prices by city: {barcode: {store_key: [price, updated_at]}}
   promos.json     promotions for the most common products
-  history.json    daily median/min price for the most common products
+  promos_extra.json  what promos.json leaves out: RewardType per promotion row, Eilat branch keys
+  history.json    daily median/min price for the most common products (days without new data are left out)
 Usage: python export.py [--date YYYY-MM-DD] [--min-stores 20]
 """
-import argparse, json, os, re, sqlite3
+import argparse, datetime, json, os, re, sqlite3
 HERE = os.path.dirname(os.path.abspath(__file__))
+# Eilat is a VAT-free area: its branches sell at about price/1.18, which looks like a deal next to the rest of
+# the chain. The Stores files have no VAT field; the city (CBS code 2600 or the name) is the only source.
+EILAT_CITY = {"2600", "אילת"}
+# A branch whose newest price update is this much older than the chain's typical branch is most likely closed:
+# some portals (Super Sapir on Bina) publish a fresh-dated PriceFull every day for branches that closed months
+# ago, so the file-age rule in collect.py does not catch them. Same rule as the data check's report.
+STALE_BRANCH_DAYS = 30
+
+def upd_day(u, _memo={}):
+    """The date of a price update time, whatever the chain's format ("2026-12-12T01:31", "2026/12/12 ...",
+    "20261212...", "12/12/2026 ..."); None when there is none."""
+    if not u:
+        return None
+    u = str(u)
+    k = u[:10]
+    if k not in _memo:
+        m = re.match(r"(\d{4})[-/.]?(\d{2})[-/.]?(\d{2})", k)
+        if m:
+            v = f"{m.group(1)}-{m.group(2)}-{m.group(3)}"
+        else:
+            m = re.match(r"(\d{2})[-/.](\d{2})[-/.](\d{4})", k)
+            v = f"{m.group(3)}-{m.group(2)}-{m.group(1)}" if m else None
+        try:
+            datetime.date.fromisoformat(v) if v else None
+        except ValueError:
+            v = None
+        _memo[k] = v
+    return _memo[k]
+
+def stale_branches(newest, days=STALE_BRANCH_DAYS):
+    """{branch: newest update day} -> {branch: newest update day} of the branches that are `days` or more older
+    than the median branch of their chain. Relative to the chain, because some chains rarely touch update times."""
+    by_chain, out = {}, {}
+    for k, d in newest.items():
+        by_chain.setdefault(k.split("-")[0], []).append((d, k))
+    for lst in by_chain.values():
+        if len(lst) < 3:
+            continue
+        lst.sort()
+        lim = (datetime.date.fromisoformat(lst[len(lst) // 2][0]) - datetime.timedelta(days=days)).isoformat()
+        out.update({k: d for d, k in lst if d < lim})
+    return out
 
 def main():
     ap = argparse.ArgumentParser()
@@ -32,7 +75,11 @@ def main():
         key = f"{chain}-{sid}"
         city = (city or "").strip() or "לא ידוע"
         city_of[key] = city
-        stores.append({"k": key, "chain": cname or chain, "name": sname, "city": city, "addr": addr})
+        st = {"k": key, "chain": cname or chain, "name": sname, "city": city, "addr": addr}
+        # the city field, or (no city) "אילת" as a word in the branch name ("אינטרנט אילת"; not "אח\"י אילת" streets)
+        if city in EILAT_CITY or (city == "לא ידוע" and re.search(r"(^|\s)אילת(\s|$)", sname or "")):
+            st["eilat"] = 1
+        stores.append(st)
     cat = [dict(zip(("code", "name", "brand", "qty", "unit", "w", "n"), r)) for r in con.execute("""
         SELECT p.barcode, p.name, p.manufacturer, p.qty, p.unit, p.weighted, COUNT(*) n FROM prices x JOIN products p ON p.barcode=x.barcode
         WHERE x.date=? GROUP BY p.barcode HAVING n>=? ORDER BY n DESC""", (day, a.min_stores))]
@@ -42,6 +89,7 @@ def main():
     def first_word(n):
         w = re.findall(r"[\u0590-\u05FFA-Za-z]{2,}", n or "")
         return w[0] if w else ""
+    newest = {}  # branch -> newest price update day, to find closed branches
     for chain, sid, code, price, upd, iname in con.execute(
             "SELECT chain_id, store_id, barcode, price, updated_at, item_name FROM prices WHERE date=?", (day,)):
         if code not in keep:
@@ -52,6 +100,20 @@ def main():
             continue
         key = f"{chain}-{sid}"
         by_city.setdefault(city_of.get(key, "לא ידוע"), {}).setdefault(code, {})[key] = [price, upd]
+        u = upd_day(upd)
+        if u and u > newest.get(key, ""):
+            newest[key] = u
+    stale = stale_branches(newest)
+    if stale:
+        print(f"  ! {len(stale)} branches left out, newest price {STALE_BRANCH_DAYS}+ days older than their chain "
+              "(closed branch): " + ", ".join(f"{k} {d}" for k, d in sorted(stale.items())))
+        for data in by_city.values():
+            for code in list(data):
+                for k in stale.keys() & data[code].keys():
+                    del data[code][k]
+                if not data[code]:
+                    del data[code]
+        by_city = {c: d for c, d in by_city.items() if d}
     index = {}
     for i, (city, data) in enumerate(sorted(by_city.items())):
         fn = f"{i}.json"
@@ -60,33 +122,62 @@ def main():
             json.dump(data, f, ensure_ascii=False, separators=(",", ":"))
     # promotions for the most common products: {barcode: {store_key: [description, min_qty, discounted_price, discount_rate, club, end]}}
     top = {c["code"] for c in cat[:a.promo_top]}
-    promos = {}
-    for chain, sid, desc, minq, dprice, drate, club, end, codes in con.execute(
-            "SELECT chain_id, store_id, description, min_qty, discounted_price, discount_rate, club_id, end, barcodes FROM promos WHERE date=?", (day,)):
+    # The 6-field rows stay as they are (build.py and the agents unpack exactly 6). What they leave out goes to
+    # promos_extra.json: {"reward_chains": [chain ids whose files carry RewardType], "reward": {barcode: {store_key:
+    # RewardType}} for every type other than "1" (1 = discounted price; a reward_chains branch missing here is 1),
+    # "eilat": [Eilat branch keys]}. A chain not in reward_chains did not report RewardType (unknown, not 1).
+    has_rt = any(r[1] == "reward_type" for r in con.execute("PRAGMA table_info(promos)"))
+    promos, reward, rt_chains = {}, {}, set()
+    for chain, sid, desc, minq, dprice, drate, club, end, codes, rt in con.execute(
+            "SELECT chain_id, store_id, description, min_qty, discounted_price, discount_rate, club_id, end, barcodes, "
+            + ("reward_type" if has_rt else "NULL") + " FROM promos WHERE date=?", (day,)):
         if not codes:
             continue
         key = f"{chain}-{sid}"
+        if key in stale:
+            continue
         isclub = 0 if (club or "0").strip() in ("0", "") else 1
+        rt = str(rt).strip() if rt is not None else ""
+        if rt:
+            rt_chains.add(chain)
         for code in codes.split(","):
             if code in top:
                 promos.setdefault(code, {})[key] = [desc, minq, dprice, drate, isclub, (end or "").strip()]
+                if rt and rt != "1":
+                    reward.setdefault(code, {})[key] = rt
+                elif key in reward.get(code, {}):
+                    del reward[code][key]  # the row kept in promos.json is a later, type-1 promotion
     json.dump(promos, open(os.path.join(out, "promos.json"), "w", encoding="utf-8"), ensure_ascii=False, separators=(",", ":"))
+    json.dump({"reward_chains": sorted(rt_chains), "reward": {c: m for c, m in reward.items() if m},
+               "eilat": sorted(s["k"] for s in stores if s.get("eilat"))},
+              open(os.path.join(out, "promos_extra.json"), "w", encoding="utf-8"), ensure_ascii=False, separators=(",", ":"))
     # price history for the most common products: {barcode: {date: [index_price, min, stores]}}
     # Like for like: each day's move is the median change of the branches that sold the product on both days,
     # chained from the first day's median. A chain or branch that enters or leaves the data does not look like a
     # price change (a plain national median jumped whenever the mix of branches changed).
-    import datetime, statistics
+    # A day without a new collection (the portals or the Kaggle dataset served yesterday's files again, so every
+    # branch has the same price and the same update time as on its previous day) is not a new point: it would show
+    # "no change" for the day and push the real previous day out of the comparison. Such days are left out.
+    import statistics
     since = (datetime.date.fromisoformat(day) - datetime.timedelta(days=a.hist_days)).isoformat()
     hist = {}
+    new_rows = {}  # date -> rows that differ from the same branch's previous day (new branch, price or update time)
     for c in cat[:a.hist_top]:
-        by = {}
-        for d, ch, sid, pr in con.execute("SELECT date, chain_id, store_id, price FROM prices WHERE barcode=? AND date>=? AND price>0", (c["code"], since)):
+        by, upd_by = {}, {}
+        for d, ch, sid, pr, up in con.execute("SELECT date, chain_id, store_id, price, updated_at FROM prices WHERE barcode=? AND date>=? AND price>0", (c["code"], since)):
             by.setdefault(d, {})[(ch, sid)] = pr
+            upd_by.setdefault(d, {})[(ch, sid)] = up
         if not by:
             continue
-        out_h, prev, level = {}, None, None
+        out_h, prev, level, prev_d = {}, None, None, None
         for d in sorted(by):
             now = by[d]
+            if prev_d is not None:
+                pu, nu = upd_by[prev_d], upd_by[d]
+                new_rows[d] = new_rows.get(d, 0) + sum(1 for k in now if k not in prev or now[k] != prev[k] or nu[k] != pu[k])
+            else:
+                new_rows.setdefault(d, 1)  # a product's first day is new
+            prev_d = d
             if level is None:
                 level = statistics.median(now.values())
             else:
@@ -96,6 +187,15 @@ def main():
             out_h[d] = [round(level, 2), min(now.values()), len(now)]
             prev = now
         hist[c["code"]] = out_h
+    # never the first day of the window, and only days that did have rows; a dropped day's level equals the
+    # day before it (every ratio is 1), so the later points do not move
+    first = min(new_rows, default=None)
+    dup_days = sorted(d for d, n in new_rows.items() if n == 0 and d != first)
+    if dup_days:
+        print("  ! history: no new data on " + ", ".join(dup_days) + " (same prices and update times as the day before), left out")
+        for h in hist.values():
+            for d in dup_days:
+                h.pop(d, None)
     json.dump(hist, open(os.path.join(out, "history.json"), "w", encoding="utf-8"), separators=(",", ":"))
     # shrinkflation: same barcode, same chain, a newer smaller package {barcode: [old_qty, new_qty, unit, since]}
     shrink = {}
@@ -119,7 +219,8 @@ def main():
     json.dump(shrink, open(os.path.join(out, "shrink.json"), "w", encoding="utf-8"), ensure_ascii=False, separators=(",", ":"))
     json.dump(stores, open(os.path.join(out, "stores.json"), "w", encoding="utf-8"), ensure_ascii=False)
     json.dump(cat, open(os.path.join(out, "catalog.json"), "w", encoding="utf-8"), ensure_ascii=False)
-    json.dump({"date": day, "stores": len(stores), "products": len(cat), "cities": index},
+    json.dump({"date": day, "stores": len(stores), "products": len(cat), "cities": index,
+               "stale_branches": stale, "history_skipped_days": dup_days},
               open(os.path.join(out, "meta.json"), "w", encoding="utf-8"), ensure_ascii=False)
     print(f"{day}: {len(stores)} branches, {len(cat)} products, {len(index)} cities -> {out}")
 
