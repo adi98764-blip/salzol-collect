@@ -55,7 +55,8 @@ jobs:
       - run: pip install -r requirements.txt
       - name: Restore price history
         run: |
-          # history is kept as dated parts (salzol-YYYYMMDDHHMM.db.gz.part-NN): GitHub allows 2 GiB per release file
+          # history is kept as dated parts (salzol-YYYYMMDDHHMM.db.gz.part-NN): GitHub allows 2 GiB per release file.
+          # changes-YYYY-MM-DD.db.gz files (each day's changed rows, the permanent archive) are never downloaded here.
           latest=$(gh release view history --json assets -q '.assets[].name' 2>/dev/null | grep -oE '^salzol-[0-9]{8,12}\.db\.gz' | sort -u | tail -1 || true)
           if [ -n "$latest" ]; then
             gh release download history --pattern "$latest.part-*" --clobber
@@ -83,6 +84,13 @@ jobs:
       - name: Export site data
         if: always()
         run: python export.py
+      # After the export: today's changed rows go to a small permanent file, and salzol.db keeps only what the
+      # next run needs (today in full, 130 days of history for the products the site charts). The full database
+      # grew by ~900 MB a day compressed, and every run downloaded and uploaded all of it again.
+      # Not on a run for some chains only: its "today" would hold only those chains.
+      - name: Trim history
+        if: ${{ always() && !github.event.inputs.chains }}
+        run: python prune.py
       - name: Save history and site data
         if: always() && github.event.inputs.test != 'true'
         run: |
@@ -96,6 +104,8 @@ jobs:
           up() { for i in 1 2 3 4; do gh release upload history "$@" --clobber && return 0; echo "upload failed, retry $i"; sleep $((i*20)); done; return 1; }
           up "$stamp".part-*
           up site_data.tgz
+          # the archive of today's changes is kept forever; a failed upload must not fail the run
+          for f in changes-*.db.gz; do [ -f "$f" ] && { up "$f" || echo "changes archive not saved"; }; done
           for a in $(gh release view history --json assets -q '.assets[].name'); do
             case "$a" in
               salzol.db.gz|salzol-*.db.gz.part-*) [ -f "$a" ] || gh release delete-asset history "$a" -y ;;
