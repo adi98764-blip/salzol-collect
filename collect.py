@@ -174,6 +174,14 @@ def load_prices(con, path, day):
         n += 1
     return n
 
+def when(r, k):
+    """Promotion start/end: PromotionEndDate + PromotionEndHour, or one PromotionEndDateTime field (both dialects
+    exist, see israeli_prices.core.parse); "" when the file has neither."""
+    d, h = r.get(f"promotion{k}date"), r.get(f"promotion{k}hour")
+    if not d and r.get(f"promotion{k}datetime"):
+        return r[f"promotion{k}datetime"].replace("T", " ").replace(".000", "")
+    return (d or "") + " " + (h or "")
+
 def load_promos(con, path, day):
     n = 0
     for h, r in records(path, {"promotion", "sale"}):
@@ -184,8 +192,7 @@ def load_promos(con, path, day):
         sid = (h.get("storeid") or "").lstrip("0") or "0"
         codes = r.get("_codes") or ([r["itemcode"]] if r.get("itemcode") else [])
         con.execute(PROMO_INSERT, (day, chain, sid, pid,
-            r.get("promotiondescription"), (r.get("promotionstartdate") or "") + " " + (r.get("promotionstarthour") or ""),
-            (r.get("promotionenddate") or "") + " " + (r.get("promotionendhour") or ""), num(r.get("minqty")), num(r.get("maxqty")),
+            r.get("promotiondescription"), when(r, "start"), when(r, "end"), num(r.get("minqty")), num(r.get("maxqty")),
             num(r.get("discountedprice")), num(r.get("discountrate")), num(r.get("minpurchaseamnt") or r.get("minpurchaseamount")),
             r.get("clubid"), 1 if r.get("iscoupon") in ("1", "true") else 0, ",".join(codes), r.get("rewardtype") or None))
         n += 1
