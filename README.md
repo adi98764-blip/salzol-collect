@@ -9,7 +9,7 @@ published under the Food Act. Runs on GitHub Actions and keeps a dated price his
   by Sefi Erlich, licensed CC BY-NC-SA 3.0 IGO (credit required, non-commercial).
 - `export.py`: writes `site_data/` (prices per city, promotions, history).
 - `prune.py`: after the export, saves today's changed rows as `changes-YYYY-MM-DD.db.gz` (a small permanent archive)
-  and trims `salzol.db` to today in full plus 130 days of history for the products the site charts.
+  and trims `salzol.db` to today's prices in full plus the history points (`hist_points`) that `export.py` adds each day.
 - Output is attached to the `history` release: the working database as dated parts under 2 GiB each, one
   `changes-*.db.gz` per day, and `site_data.tgz`.
 

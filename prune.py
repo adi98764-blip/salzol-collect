@@ -1,17 +1,18 @@
 """
 סל זול - keep the daily history small.
 
-The database used to keep every price of every branch for every day (about 600 MB compressed a day), and each
+The database used to keep every price of every branch for every day (about 900 MB compressed a day), and each
 collection downloaded and uploaded all of it again. After export.py this script:
   1. writes changes-YYYY-MM-DD.db.gz: only today's rows that are new or differ from the same branch's previous
      day (prices and promotions). Kept in the release as a permanent, small archive; the daily run never downloads it.
   2. trims salzol.db to what the next run needs:
        - today's prices and promotions in full (the next run compares against them),
-       - older prices only for the products that export.py draws history for (sold in 20+ branches today),
-         and only for the last --keep-days days,
+       - the history points that export.py keeps in hist_points (one small row per product and day),
+         for the last --keep-days days,
        - stores, products, sizes and runs as they are.
+Must run after export.py: export.py turns each new day into history points before its raw prices go.
 
-Usage: python prune.py [--db salzol.db] [--out .] [--min-stores 20] [--keep-days 130]
+Usage: python prune.py [--db salzol.db] [--out .] [--keep-days 400]
 """
 import argparse, datetime as dt, gzip, os, shutil, sqlite3
 
@@ -19,8 +20,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--db", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "salzol.db"))
     ap.add_argument("--out", default=".")
-    ap.add_argument("--min-stores", type=int, default=20)   # the same threshold as export.py's catalog
-    ap.add_argument("--keep-days", type=int, default=130)   # export.py draws 120 days of history
+    ap.add_argument("--keep-days", type=int, default=400)   # history points to keep (export.py shows 120 days)
     a = ap.parse_args()
 
     con = sqlite3.connect(a.db)
@@ -56,9 +56,15 @@ def main():
 
     # 2. trim the working database
     since = (dt.date.fromisoformat(day) - dt.timedelta(days=a.keep_days)).isoformat()
-    con.execute("CREATE TEMP TABLE keep AS SELECT barcode FROM prices WHERE date=? GROUP BY barcode HAVING COUNT(*)>=?", (day, a.min_stores))
-    con.execute("CREATE INDEX temp.ix_keep ON keep(barcode)")
-    con.execute("DELETE FROM prices WHERE date<? AND (date<? OR barcode NOT IN (SELECT barcode FROM keep))", (day, since))
+    have = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if "hist_points" not in have:
+        raise SystemExit("no hist_points table: run export.py first, or the older days would be lost")
+    missing = con.execute("SELECT COUNT(DISTINCT date) FROM prices WHERE date NOT IN (SELECT DISTINCT date FROM hist_points) "
+                          "AND date NOT IN (SELECT date FROM hist_skipped)").fetchone()[0]
+    if missing:
+        raise SystemExit(f"{missing} day(s) of prices have no history points yet: run export.py first")
+    con.execute("DELETE FROM prices WHERE date<?", (day,))
+    con.execute("DELETE FROM hist_points WHERE date<?", (since,))
     con.execute("DELETE FROM promos WHERE date<?", (day,))
     con.commit()
     con.execute("VACUUM")

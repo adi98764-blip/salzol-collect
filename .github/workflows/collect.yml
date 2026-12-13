@@ -86,9 +86,10 @@ jobs:
         run: python export.py
       # After the export: today's changed rows go to a small permanent file, and salzol.db keeps only what the
       # next run needs (today in full, 130 days of history for the products the site charts). The full database
-      # was ~600 MB a day compressed and every run downloaded and uploaded all of it again.
+      # grew by ~900 MB a day compressed, and every run downloaded and uploaded all of it again.
+      # Not on a run for some chains only: its "today" would hold only those chains.
       - name: Trim history
-        if: always()
+        if: ${{ always() && !github.event.inputs.chains }}
         run: python prune.py
       - name: Save history and site data
         if: always() && github.event.inputs.test != 'true'

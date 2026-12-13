@@ -62,6 +62,7 @@ def main():
     ap.add_argument("--promo-top", type=int, default=3000)
     ap.add_argument("--hist-top", type=int, default=3000)
     ap.add_argument("--hist-days", type=int, default=120)
+    ap.add_argument("--hist-track", type=int, default=10000)  # products whose daily points are kept
     a = ap.parse_args()
     con = sqlite3.connect(os.path.join(HERE, "salzol.db"))
     day = a.date or con.execute("SELECT MAX(date) FROM prices").fetchone()[0]
@@ -158,44 +159,60 @@ def main():
     # A day without a new collection (the portals or the Kaggle dataset served yesterday's files again, so every
     # branch has the same price and the same update time as on its previous day) is not a new point: it would show
     # "no change" for the day and push the real previous day out of the comparison. Such days are left out.
+    # The points are kept in the table hist_points, one per product and day, and each run adds only the new days
+    # (prune.py keeps just the newest day of raw prices, so older days cannot be recomputed). Points are tracked for
+    # more products than history.json shows, so a product that climbs into the top has its past points.
     import statistics
     since = (datetime.date.fromisoformat(day) - datetime.timedelta(days=a.hist_days)).isoformat()
-    hist = {}
-    new_rows = {}  # date -> rows that differ from the same branch's previous day (new branch, price or update time)
-    for c in cat[:a.hist_top]:
-        by, upd_by = {}, {}
-        for d, ch, sid, pr, up in con.execute("SELECT date, chain_id, store_id, price, updated_at FROM prices WHERE barcode=? AND date>=? AND price>0", (c["code"], since)):
-            by.setdefault(d, {})[(ch, sid)] = pr
-            upd_by.setdefault(d, {})[(ch, sid)] = up
-        if not by:
+    con.executescript("""CREATE TABLE IF NOT EXISTS hist_points(barcode TEXT, date TEXT, level REAL, min REAL, stores INTEGER,
+        PRIMARY KEY(barcode, date));
+        CREATE TABLE IF NOT EXISTS hist_skipped(date TEXT PRIMARY KEY);""")
+    done = {r[0] for r in con.execute("SELECT DISTINCT date FROM hist_points")} | {r[0] for r in con.execute("SELECT date FROM hist_skipped")}
+    days = [r[0] for r in con.execute("SELECT DISTINCT date FROM prices WHERE date<=? ORDER BY date", (day,))]
+    track = [c["code"] for c in cat[:a.hist_track]]
+    def rows_of(code, d):
+        now, upd = {}, {}
+        for ch, sid, pr, up in con.execute("SELECT chain_id, store_id, price, updated_at FROM prices WHERE barcode=? AND date=? AND price>0", (code, d)):
+            now[(ch, sid)] = pr
+            upd[(ch, sid)] = up
+        return now, upd
+    for i, d in enumerate(days):
+        if d in done:
             continue
-        out_h, prev, level, prev_d = {}, None, None, None
-        for d in sorted(by):
-            now = by[d]
-            if prev_d is not None:
-                pu, nu = upd_by[prev_d], upd_by[d]
-                new_rows[d] = new_rows.get(d, 0) + sum(1 for k in now if k not in prev or now[k] != prev[k] or nu[k] != pu[k])
+        prev_d = days[i - 1] if i else None
+        points, new_rows = [], 0
+        for code in track:
+            now, nu = rows_of(code, d)
+            if not now:
+                continue
+            last = con.execute("SELECT level FROM hist_points WHERE barcode=? AND date<? ORDER BY date DESC LIMIT 1", (code, d)).fetchone()
+            prev, pu = rows_of(code, prev_d) if prev_d else ({}, {})
+            if prev_d is None or not prev:
+                new_rows += 1  # a product's first day is new
             else:
-                new_rows.setdefault(d, 1)  # a product's first day is new
-            prev_d = d
-            if level is None:
-                level = statistics.median(now.values())
+                new_rows += sum(1 for k in now if k not in prev or now[k] != prev[k] or nu[k] != pu[k])
+            if last is None or not prev:
+                level = last[0] if last else statistics.median(now.values())
             else:
+                level = last[0]
                 common = [k for k in now if k in prev]
                 if len(common) >= 10:
                     level *= statistics.median(now[k] / prev[k] for k in common)
-            out_h[d] = [round(level, 2), min(now.values()), len(now)]
-            prev = now
-        hist[c["code"]] = out_h
-    # never the first day of the window, and only days that did have rows; a dropped day's level equals the
-    # day before it (every ratio is 1), so the later points do not move
-    first = min(new_rows, default=None)
-    dup_days = sorted(d for d, n in new_rows.items() if n == 0 and d != first)
+            points.append((code, d, round(level, 4), min(now.values()), len(now)))
+        if prev_d is not None and new_rows == 0:
+            con.execute("INSERT OR IGNORE INTO hist_skipped VALUES(?)", (d,))  # a day without a new collection
+        else:
+            con.executemany("INSERT OR REPLACE INTO hist_points VALUES(?,?,?,?,?)", points)
+        con.commit()
+    dup_days = [r[0] for r in con.execute("SELECT date FROM hist_skipped WHERE date>=? ORDER BY date", (since,))]
     if dup_days:
         print("  ! history: no new data on " + ", ".join(dup_days) + " (same prices and update times as the day before), left out")
-        for h in hist.values():
-            for d in dup_days:
-                h.pop(d, None)
+    hist = {}
+    for code in [c["code"] for c in cat[:a.hist_top]]:
+        h = {d: [round(lv, 2), mn, n] for d, lv, mn, n in con.execute(
+            "SELECT date, level, min, stores FROM hist_points WHERE barcode=? AND date>=? ORDER BY date", (code, since))}
+        if h:
+            hist[code] = h
     json.dump(hist, open(os.path.join(out, "history.json"), "w", encoding="utf-8"), separators=(",", ":"))
     # shrinkflation: same barcode, same chain, a newer smaller package {barcode: [old_qty, new_qty, unit, since]}
     shrink = {}
