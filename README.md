@@ -8,6 +8,9 @@ published under the Food Act. Runs on GitHub Actions and keeps a dated price his
   [Open Israeli Supermarkets](https://www.kaggle.com/datasets/erlichsefi/israeli-supermarkets-2024) dataset
   by Sefi Erlich, licensed CC BY-NC-SA 3.0 IGO (credit required, non-commercial).
 - `export.py`: writes `site_data/` (prices per city, promotions, history).
-- Output is attached to the `history` release: the database as dated parts under 2 GiB each, and `site_data.tgz`.
+- `prune.py`: after the export, saves today's changed rows as `changes-YYYY-MM-DD.db.gz` (a small permanent archive)
+  and trims `salzol.db` to today in full plus 130 days of history for the products the site charts.
+- Output is attached to the `history` release: the working database as dated parts under 2 GiB each, one
+  `changes-*.db.gz` per day, and `site_data.tgz`.
 
 Manual run: Actions → collect-prices → Run workflow.
