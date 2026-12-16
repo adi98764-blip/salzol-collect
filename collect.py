@@ -347,6 +347,34 @@ def load_dir(con, dump_dir, day):
     con.commit()
     return stats
 
+def collect_chain(con, slug, dump_dir, day):
+    """Download and load one chain, then delete its files so the disk never fills up. Returns its price file count."""
+    ch = SLUG_DIR.get(slug, slug.upper().replace("-", "_"))
+    cdir = os.path.join(dump_dir, ch)
+    os.makedirs(cdir, exist_ok=True)
+    print(f"== {ch}", flush=True)
+    stats = {}
+    try:
+        download(cdir, [slug])
+    except Exception as e:
+        print(f"  ! download {ch}: {e}", file=sys.stderr)
+    try:
+        stats = load_dir(con, cdir, day) or {}
+    except Exception as e:
+        print(f"  ! load {ch}: {e}", file=sys.stderr)
+    shutil.rmtree(cdir, ignore_errors=True)
+    return sum(v[0] for (_, k), v in stats.items() if k == "price")
+
+def last_price_files(con, chain, day):
+    """Price files of the chain's most recent earlier day (0 when there is none)."""
+    r = con.execute("SELECT MAX(files) FROM runs WHERE chain=? AND kind='price' AND date=("
+                    "SELECT MAX(date) FROM runs WHERE chain=? AND kind='price' AND date<?)", (chain, chain, day)).fetchone()
+    return r[0] or 0
+
+def partial(now, prev):
+    """Fewer than half of the price files of last time (and last time had a few)."""
+    return prev >= 4 and now * 2 < prev
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--date", default=dt.date.today().isoformat())
@@ -364,20 +392,18 @@ def main():
     else:
         # one chain at a time: download, load, delete, so the disk never fills up
         skip = {slug_of(c) for c in a.skip}
-        for slug in [s for s in ([slug_of(c) for c in a.chains] if a.chains else all_chains()) if s not in skip]:
-            ch = SLUG_DIR.get(slug, slug.upper().replace("-", "_"))
-            cdir = os.path.join(dump_dir, ch)
-            os.makedirs(cdir, exist_ok=True)
-            print(f"== {ch}", flush=True)
-            try:
-                download(cdir, [slug])
-            except Exception as e:
-                print(f"  ! download {ch}: {e}", file=sys.stderr)
-            try:
-                load_dir(con, cdir, a.date)
-            except Exception as e:
-                print(f"  ! load {ch}: {e}", file=sys.stderr)
-            shutil.rmtree(cdir, ignore_errors=True)
+        slugs = [s for s in ([slug_of(c) for c in a.chains] if a.chains else all_chains()) if s not in skip]
+        got = {slug: collect_chain(con, slug, dump_dir, a.date) for slug in slugs}
+        # A chain that published only part of its files when we reached it (Osher Ad puts its full price files
+        # online around 07:50 Israel time; 14.12 and 16.12 a run at 07:37 found 2 of 24): try it again at the end
+        # of the run, an hour or more later. Rows are INSERT OR REPLACE, so a second pass only adds the missing stores.
+        for slug in slugs:
+            prev = last_price_files(con, SLUG_DIR.get(slug, slug.upper().replace("-", "_")), a.date)
+            if partial(got[slug], prev):
+                print(f"  ~ {slug}: {got[slug]} price files today, {prev} last time: trying again", flush=True)
+                got[slug] = max(got[slug], collect_chain(con, slug, dump_dir, a.date))
+                if partial(got[slug], prev):
+                    print(f"  ! {slug}: still {got[slug]} of {prev} price files after a second try", file=sys.stderr)
     con.close()
     print("Done:", DB)
 
