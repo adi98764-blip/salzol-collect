@@ -28,6 +28,7 @@ CREATE TABLE IF NOT EXISTS promos(date TEXT, chain_id TEXT, store_id TEXT, promo
 CREATE TABLE IF NOT EXISTS sizes(barcode TEXT, chain_id TEXT, qty REAL, unit TEXT, first_seen TEXT,
   PRIMARY KEY(barcode, chain_id, qty, unit));
 CREATE TABLE IF NOT EXISTS runs(date TEXT, chain TEXT, kind TEXT, files INTEGER, rows INTEGER, errors INTEGER, finished_at TEXT);
+CREATE TABLE IF NOT EXISTS loaded_files(date TEXT, name TEXT, PRIMARY KEY(date, name));
 CREATE INDEX IF NOT EXISTS ix_prices_barcode ON prices(barcode, date);
 CREATE INDEX IF NOT EXISTS ix_prices_store ON prices(chain_id, store_id, date);
 """
@@ -212,9 +213,12 @@ SLUG_DIR = {
     "meshnat-yosef": "MESHMAT_YOSEF_2", "shefa-birkat-hashem": "SHEFA_BARCART_ASHEM", "shuk-hayir": "SHUK_AHIR",
     "super-sapir": "SUPER_SAPIR", "zol-vebegadol": "ZOL_VEBEGADOL", "city-market": "CITY_MARKET_KIRYATGAT",
     "victory": "VICTORY_NEW_SOURCE", "mahsanei-hashuk": "MAHSANI_ASHUK_NEW_SOURCE", "het-cohen": "HET_COHEN_NEW_SOURCE",
-    "nativ-hahesed": "NETIV_HASED",  # not implemented in israeli-prices 0.3.1; mapped so --skip NETIV_HASED keeps working
+    "nativ-hahesed": "NETIV_HASED",  # not in israeli-prices 0.3.1: netiv.py, used only with IL_PROXY (else Kaggle)
 }
 DIR_SLUG = {v: k for k, v in SLUG_DIR.items()}
+# Portals that answer only Israeli addresses: without IL_PROXY they come from the Kaggle dataset (kaggle_import.py)
+BLOCKED_ABROAD = ["YAYNO_BITAN_AND_CARREFOUR", "SUPER_PHARM", "HAZI_HINAM", "VICTORY_NEW_SOURCE",
+                  "MAHSANI_ASHUK_NEW_SOURCE", "HET_COHEN_NEW_SOURCE", "NETIV_HASED"]
 PER_CHAIN_SECONDS = 20 * 60
 DOWNLOAD_THREADS = 4
 # Portals keep listing the last PriceFull of branches that closed months ago (Shufersal, Yellow, Super Yuda,
@@ -224,7 +228,11 @@ FILE_CHAIN_RE = re.compile(r"^[A-Za-z]+(\d{13})-")
 
 def all_chains():
     import israeli_prices as ilp
-    return [c.slug for c in ilp.list_chains() if c.implemented]
+    slugs = [c.slug for c in ilp.list_chains() if c.implemented]
+    # Netiv Hased has its own small adapter (netiv.py); its portal answers only Israeli addresses
+    if os.environ.get("IL_PROXY") and "nativ-hahesed" not in slugs:
+        slugs.append("nativ-hahesed")
+    return slugs
 
 def slug_of(name):
     n = name.strip()
@@ -239,12 +247,12 @@ def new_client():
 def download(dump_dir, chains):
     """Newest Stores file, and the newest PriceFull and PromoFull of every store, into dump_dir."""
     import time
-    import israeli_prices as ilp
     from israeli_prices import FileType as T
+    from netiv import adapter
     client = new_client()
     t0 = time.time()
     for slug in chains:
-        ad = ilp.get_adapter(slug, client=client)
+        ad = adapter(slug, client=client)
         for ft in (T.STORES, T.PRICE_FULL, T.PROMO_FULL):
             if time.time() - t0 > PER_CHAIN_SECONDS:
                 print(f"  ! {slug}: time limit, skipped {ft.value}", file=sys.stderr); break
@@ -281,7 +289,7 @@ def fetch_all(slug, client, ad, refs, dump_dir, t0):
     """Download refs, reusing one logged-in adapter per worker thread (a fresh adapter per file logs in every time)."""
     import time, threading
     from concurrent.futures import ThreadPoolExecutor
-    import israeli_prices as ilp
+    from netiv import adapter
     local = threading.local()
 
     def one(r):
@@ -290,7 +298,7 @@ def fetch_all(slug, client, ad, refs, dump_dir, t0):
         a = ad
         if a is None:
             if not hasattr(local, "ad"):
-                local.ad = ilp.get_adapter(slug, client=new_client())  # own session per thread
+                local.ad = adapter(slug, client=new_client())  # own session per thread
             a = local.ad
         name = r.name if re.search(r"\.(gz|xml|zip)$", r.name, re.I) else r.name + ".gz"
         try:
@@ -336,6 +344,8 @@ def load_dir(con, dump_dir, day):
         try:
             s[1] += {"store": load_stores, "price": load_prices, "promo": load_promos}[k](con, p, day)
             s[0] += 1
+            # hourly.py does not load a full file again that the morning collection already loaded
+            con.execute("INSERT OR IGNORE INTO loaded_files VALUES(?,?)", (day, os.path.basename(p)))
         except Exception as e:  # one broken file must not stop the rest
             s[2] += 1
             print(f"  ! {os.path.basename(p)}: {e}", file=sys.stderr)
