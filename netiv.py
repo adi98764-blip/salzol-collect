@@ -57,18 +57,24 @@ class NetivAdapter:
 
     def iter_files(self, file_type=None, store_id=None):
         html = self.client.get(URL).text
-        refs = []
+        refs, found = [], 0
         for href in re.findall(r'href\s*=\s*["\']([^"\']+)["\']', html, re.I):
-            name = urllib.parse.unquote(href.split("?")[0].rstrip("/").split("/")[-1])
-            p = parse_name(name)
+            u = urllib.parse.urlparse(href)
+            # the file name is the last part of the path, or a query value (Download.aspx?file=PriceFull...)
+            cands = [u.path.rstrip("/").split("/")[-1]] + [v for vs in urllib.parse.parse_qs(u.query).values() for v in vs]
+            name, p = next(((n, parse_name(n)) for n in map(urllib.parse.unquote, cands) if parse_name(n)), (None, None))
             if not p:
                 continue
+            found += 1
             kind, store, when = p
             if file_type is not None and getattr(file_type, "value", file_type) != kind:
                 continue
             if store_id is not None and store != str(store_id).lstrip("0"):
                 continue
             refs.append(Ref(name, urllib.parse.urljoin(URL, href), file_type, store, when))
+        if not found:
+            import sys
+            print(f"  ! Netiv Hased: no transparency files found on {URL} (page layout changed?)", file=sys.stderr)
         refs.sort(key=lambda r: r.published_at or dt.datetime.min, reverse=True)
         return iter(refs)
 

@@ -24,9 +24,38 @@ IL = ZoneInfo("Asia/Jerusalem")
 PER_CHAIN_SECONDS = 6 * 60
 
 def stamp(v):
-    """A price update time as 14 digits (YYYYMMDDHHMMSS) for comparing; the chains write it in several formats."""
-    d = re.sub(r"\D", "", str(v or ""))
+    """A price update time as 14 digits (YYYYMMDDHHMMSS) for comparing; the chains write it in several formats,
+    some day first ("12/12/2026 10:00", see export.upd_day)."""
+    v = str(v or "").strip()
+    m = re.match(r"^(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})(.*)$", v)
+    if m:
+        v = f"{m.group(3)}{int(m.group(2)):02d}{int(m.group(1)):02d}{m.group(4)}"
+    d = re.sub(r"\D", "", v)
     return (d + "0" * 14)[:14] if len(d) >= 8 else ""
+
+CHAIN_RE = re.compile(r"^(?:Price|Promo)(?:Full)?(\d{13})-", re.I)
+
+def file_key(name):
+    """(price or promo, chain id, store id) of a price/promotion file name, or None."""
+    m = CHAIN_RE.match(name)
+    sid = store_from_name(name)
+    if not m or sid is None:
+        return None
+    return ("promo" if name.lower().startswith("promo") else "price", m.group(1), sid)
+
+def morning_times(loaded):
+    """The time of the full file this morning's collection loaded, per (kind, chain, store). A file of the same
+    store that is not newer (an earlier full file, an update the full file already includes) is not loaded."""
+    out = {}
+    for n in loaded or ():
+        k = file_key(n)
+        if k:
+            out[k] = max(out.get(k, ""), file_time(n))
+    return out
+
+def is_old(name, morning):
+    k = file_key(name)
+    return k is not None and k in morning and file_time(name) <= morning[k]
 
 def load_updates(con, path, day):
     """Price rows of an update (or full) file, each only where it is newer than the row we have."""
@@ -55,7 +84,7 @@ def load_updates(con, path, day):
         n += 1
     return n
 
-def fetch_today(slug, client, cdir, today, loaded, deadline):
+def fetch_today(slug, client, cdir, today, loaded, morning, deadline):
     """Download today's update and full files of one chain that are not in cdir yet. Returns how many."""
     from israeli_prices import FileType as T
     from netiv import adapter
@@ -73,6 +102,8 @@ def fetch_today(slug, client, cdir, today, loaded, deadline):
                 name = r.name if re.search(r"\.(gz|xml|zip)$", r.name, re.I) else r.name + ".gz"
                 if ft in (T.PRICE_FULL, T.PROMO_FULL) and (loaded is None or name in loaded):
                     continue  # this morning's full file is already in the database
+                if is_old(name, morning):
+                    continue  # not newer than the full file this morning's collection loaded for this store
                 path = os.path.join(cdir, name)
                 if os.path.exists(path):
                     continue
@@ -113,11 +144,11 @@ def main():
     # during the day are left to tomorrow's collection rather than downloading every branch's full file again
     loaded = {r[0] for r in con.execute("SELECT name FROM loaded_files WHERE date=?", (day,))} or None
     slugs = [collect.slug_of(c) for c in a.chains] if a.chains else collect.all_chains()
+    morning = morning_times(loaded)
     if not os.environ.get("IL_PROXY"):
         blocked = {collect.slug_of(c) for c in collect.BLOCKED_ABROAD}
         slugs = [s for s in slugs if s not in blocked]
         print("no IL_PROXY: the chains that block addresses outside Israel are left out")
-    client = collect.new_client()
     base = os.path.join(collect.HERE, "dumps-hourly", today.isoformat())
     stop = time.time() + a.minutes * 60
     total = {}
@@ -125,8 +156,9 @@ def main():
         ch = collect.SLUG_DIR.get(slug, slug.upper().replace("-", "_"))
         cdir = os.path.join(base, ch)
         os.makedirs(cdir, exist_ok=True)
-        new = fetch_today(slug, client, cdir, today, loaded, min(stop, time.time() + PER_CHAIN_SECONDS)) if time.time() < stop else 0
-        files = sorted((n for n in os.listdir(cdir) if not n.endswith(".part")), key=lambda n: (file_time(n), n))
+        new = fetch_today(slug, collect.new_client(slug), cdir, today, loaded, morning, min(stop, time.time() + PER_CHAIN_SECONDS)) if time.time() < stop else 0
+        files = sorted((n for n in os.listdir(cdir) if not n.endswith(".part") and not is_old(n, morning)),
+                       key=lambda n: (file_time(n), n))
         rows = pr = errors = 0
         for n in files:
             p = os.path.join(cdir, n)

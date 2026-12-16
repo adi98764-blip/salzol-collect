@@ -10,9 +10,10 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
-# Same group as collect-prices: an hourly run waits for the morning collection and never uploads at the same time
+# Its own group (sharing collect-prices' group would cancel a collection waiting in its queue); an hourly run
+# instead stops when a collection is running or waiting, so the two never upload at the same time.
 concurrency:
-  group: collect-prices
+  group: hourly-prices
   cancel-in-progress: false
 jobs:
   hourly:
@@ -20,6 +21,7 @@ jobs:
     timeout-minutes: 90
     permissions:
       contents: write   # upload site_data.tgz to the release
+      actions: read     # see whether a collection is running
     env:
       IL_PROXY: ${{ secrets.IL_PROXY }}
       GH_TOKEN: ${{ github.token }}
@@ -30,7 +32,10 @@ jobs:
           if [ -z "$IL_PROXY" ]; then echo "no IL_PROXY secret yet: hourly updates start once the Israeli server is set up"; echo "go=0" >> "$GITHUB_OUTPUT"; exit 0; fi
           # this morning's collection must be in the release, or there is nothing to update
           up=$(gh api "repos/${{ github.repository }}/releases/tags/history" --jq '.assets[] | select(.name=="site_data.tgz") | .updated_at' 2>/dev/null || true)
-          if [[ "$up" > "$(date -u +%F)T05:30" ]]; then echo "go=1" >> "$GITHUB_OUTPUT"; else echo "this morning's collection is not saved yet ($up)"; echo "go=0" >> "$GITHUB_OUTPUT"; fi
+          if [[ ! "$up" > "$(date -u +%F)T05:30" ]]; then echo "this morning's collection is not saved yet ($up)"; echo "go=0" >> "$GITHUB_OUTPUT"; exit 0; fi
+          busy=$(gh run list -R "${{ github.repository }}" --workflow collect.yml --json status -q '[.[] | select(.status=="in_progress" or .status=="queued" or .status=="waiting" or .status=="pending")] | length')
+          if [ "${busy:-0}" -gt 0 ]; then echo "a collection is running: this hour's update waits for the next run"; echo "go=0" >> "$GITHUB_OUTPUT"; exit 0; fi
+          echo "go=1" >> "$GITHUB_OUTPUT"
       - name: Free disk space
         if: steps.on.outputs.go == '1'
         run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
@@ -68,5 +73,20 @@ jobs:
         # Only site_data.tgz: the database stays this morning's, and the next run applies all of today's files again.
         run: |
           tar czf site_data.tgz site_data
-          for i in 1 2 3 4; do gh release upload history site_data.tgz --clobber && break; echo "upload failed, retry $i"; sleep $((i*20)); done
+          up() { for i in 1 2 3 4; do gh release upload history "$@" --clobber && return 0; echo "upload failed, retry $i"; sleep $((i*20)); done; return 1; }
+          up site_data.tgz
           grep -h "files=" hourly.log || true
+    outputs:
+      saved: ${{ steps.on.outputs.go }}
+  publish-site:
+    # Same as in collect-prices: start the site build right away (secret SITE_DISPATCH_TOKEN), no checkout next to the token.
+    needs: hourly
+    if: success() && needs.hourly.outputs.saved == '1'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - env: {GH_TOKEN: "${{ secrets.SITE_DISPATCH_TOKEN }}"}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then echo "no SITE_DISPATCH_TOKEN secret: the site waits for its own schedule"; exit 0; fi
+          gh api -X POST repos/adi98764-blip/salzol-prices/actions/workflows/publish-site.yml/dispatches -f ref=main

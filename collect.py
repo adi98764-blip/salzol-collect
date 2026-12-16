@@ -238,8 +238,10 @@ def slug_of(name):
     n = name.strip()
     return DIR_SLUG.get(n.upper(), n.lower().replace("_", "-"))
 
-def new_client():
-    if os.environ.get("IL_PROXY"):  # optional Israeli proxy for geo-blocked portals
+def new_client(slug=None):
+    """Through the Israeli server (IL_PROXY) only for the chains that block addresses abroad: if the server is down,
+    every other chain is still collected directly."""
+    if os.environ.get("IL_PROXY") and (slug is None or SLUG_DIR.get(slug) in BLOCKED_ABROAD):
         from israeli_prices.core.http import HttpClient
         return HttpClient(proxy=os.environ["IL_PROXY"])
     return None
@@ -249,10 +251,9 @@ def download(dump_dir, chains):
     import time
     from israeli_prices import FileType as T
     from netiv import adapter
-    client = new_client()
     t0 = time.time()
     for slug in chains:
-        ad = adapter(slug, client=client)
+        ad = adapter(slug, client=new_client(slug))
         for ft in (T.STORES, T.PRICE_FULL, T.PROMO_FULL):
             if time.time() - t0 > PER_CHAIN_SECONDS:
                 print(f"  ! {slug}: time limit, skipped {ft.value}", file=sys.stderr); break
@@ -281,9 +282,9 @@ def download(dump_dir, chains):
                 print(f"  ! {slug} {ft.value}: {old} files older than {MAX_FILE_AGE_DAYS} days left out", file=sys.stderr)
             todo = list(best.values())
             if len(todo) <= 1:
-                fetch_all(slug, client, ad, todo, dump_dir, t0)
+                fetch_all(slug, None, ad, todo, dump_dir, t0)
             else:
-                fetch_all(slug, client, None, todo, dump_dir, t0)
+                fetch_all(slug, None, None, todo, dump_dir, t0)
 
 def fetch_all(slug, client, ad, refs, dump_dir, t0):
     """Download refs, reusing one logged-in adapter per worker thread (a fresh adapter per file logs in every time)."""
@@ -298,7 +299,7 @@ def fetch_all(slug, client, ad, refs, dump_dir, t0):
         a = ad
         if a is None:
             if not hasattr(local, "ad"):
-                local.ad = adapter(slug, client=new_client())  # own session per thread
+                local.ad = adapter(slug, client=new_client(slug))  # own session per thread
             a = local.ad
         name = r.name if re.search(r"\.(gz|xml|zip)$", r.name, re.I) else r.name + ".gz"
         try:
