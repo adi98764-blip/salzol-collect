@@ -82,13 +82,20 @@ jobs:
           if [ -n "$CHAINS" ]; then
             [[ "$CHAINS" =~ ^[A-Z0-9_\ ]+$ ]] || { echo "bad chains input"; exit 1; }
             ARGS="--chains $CHAINS"
+          elif [ -n "$IL_PROXY" ]; then
+            ARGS=""   # the Israeli server reaches every chain: all of them from their own portals, none from Kaggle
           else
             ARGS="--skip YAYNO_BITAN_AND_CARREFOUR SUPER_PHARM HAZI_HINAM VICTORY_NEW_SOURCE MAHSANI_ASHUK_NEW_SOURCE HET_COHEN_NEW_SOURCE NETIV_HASED"
           fi
           timeout 240m python collect.py $ARGS 2>&1 | tee collect.log
       - name: Chains blocked outside Israel, from the Open Israeli Supermarkets daily dataset
+        # only until the Israeli server exists (secret IL_PROXY): then collect.py downloads these chains itself
         if: ${{ always() && !github.event.inputs.chains }}
-        run: timeout 60m python kaggle_import.py 2>&1 | tee -a collect.log
+        env:
+          IL_PROXY: ${{ secrets.IL_PROXY }}
+        run: |
+          if [ -n "$IL_PROXY" ]; then echo "IL_PROXY is set: these chains were collected from their own portals"; exit 0; fi
+          timeout 60m python kaggle_import.py 2>&1 | tee -a collect.log
       - name: Export site data
         if: always()
         run: python export.py

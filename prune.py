@@ -66,6 +66,8 @@ def main():
     con.execute("DELETE FROM prices WHERE date<?", (day,))
     con.execute("DELETE FROM hist_points WHERE date<?", (since,))
     con.execute("DELETE FROM promos WHERE date<?", (day,))
+    if "loaded_files" in have:  # names of the full files collect.py loaded (hourly.py skips them); only today's matter
+        con.execute("DELETE FROM loaded_files WHERE date<?", (day,))
     con.commit()
     con.execute("VACUUM")
     con.close()
