@@ -94,8 +94,20 @@ jobs:
         env:
           IL_PROXY: ${{ secrets.IL_PROXY }}
         run: |
-          if [ -n "$IL_PROXY" ]; then echo "IL_PROXY is set: these chains were collected from their own portals"; exit 0; fi
-          timeout 60m python kaggle_import.py 2>&1 | tee -a collect.log
+          if [ -n "$IL_PROXY" ]; then
+            # collected through the Israeli server; a blocked chain with no price file today (server down, wrong
+            # password) still comes from Kaggle, so one bad day of the server never leaves yesterday's prices
+            missing=$(python -c "
+          import sqlite3, datetime, collect
+          con = sqlite3.connect(collect.DB); d = datetime.date.today().isoformat()
+          got = {r[0] for r in con.execute(\"SELECT chain FROM runs WHERE date=? AND kind='price' AND files>0\", (d,))}
+          print(' '.join(c for c in collect.BLOCKED_ABROAD if c not in got))")
+            if [ -z "$missing" ]; then echo "every blocked chain came through the Israeli server"; exit 0; fi
+            echo "::warning::not reached through the Israeli server, taken from Kaggle: $missing"
+            timeout 60m python kaggle_import.py --chains $missing 2>&1 | tee -a collect.log
+          else
+            timeout 60m python kaggle_import.py 2>&1 | tee -a collect.log
+          fi
       - name: Export site data
         if: always()
         run: python export.py

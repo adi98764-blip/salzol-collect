@@ -13,15 +13,17 @@ timedatectl set-timezone Asia/Jerusalem || true
 apt-get update -q
 DEBIAN_FRONTEND=noninteractive apt-get install -y -q tinyproxy ufw unattended-upgrades curl
 
-# Only the price portals may be reached through this proxy, so a leaked password cannot turn it into an open proxy.
+# Only the portals of the 7 chains that block addresses abroad (and file storage they may redirect to) can be
+# reached through this proxy, so a leaked password cannot turn it into an open proxy. If a chain fails with
+# "Filtered" in /var/log/tinyproxy/tinyproxy.log, add its file host here and run: systemctl restart tinyproxy
 cat > /etc/tinyproxy/filter <<'F'
-\.co\.il$
-binaprojects\.com$
-wolt\.com$
-blob\.core\.windows\.net$
-amazonaws\.com$
-cloudfront\.net$
+(^|\.)carrefour\.co\.il$
+(^|\.)super-pharm\.co\.il$
+(^|\.)hazi-hinam\.co\.il$
+(^|\.)laibcatalog\.co\.il$
 ^141\.226\.203\.152$
+(^|\.)blob\.core\.windows\.net$
+(^|\.)amazonaws\.com$
 F
 
 cat > /etc/tinyproxy/tinyproxy.conf <<C
