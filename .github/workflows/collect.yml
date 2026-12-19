@@ -108,6 +108,11 @@ jobs:
           else
             timeout 60m python kaggle_import.py 2>&1 | tee -a collect.log
           fi
+      # Shabbat and holidays: many chains publish nothing, and their stores vanished from the site (19.12: 24 of 31
+      # chains). Stores with no prices today keep yesterday's prices, unchanged (carry_forward.py).
+      - name: Keep yesterday's prices for stores that published nothing today
+        if: ${{ always() && !github.event.inputs.chains }}
+        run: python carry_forward.py
       - name: Export site data
         if: always()
         run: python export.py
