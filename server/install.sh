@@ -43,11 +43,14 @@ if [ -d "$H/work/collect/.git" ]; then
 else
   work git clone -q --depth 1 "$COLLECT" collect
 fi
-# These run as root or next to the key: fixed copies, replaced only by running install.sh again
-install -m 755 "$H/work/collect/server/salzol" /usr/local/sbin/salzol
-install -m 644 "$H/work/collect/server/publish.py" "$LIB/publish.py"
+# These run as root or next to the key: fixed copies, replaced only by running install.sh again. They come from a
+# separate download that salzol-work cannot touch.
+mine=$(mktemp -d); trap 'rm -rf "$mine"' EXIT
+git clone -q --depth 1 "$COLLECT" "$mine/collect"
+install -m 755 "$mine/collect/server/salzol" /usr/local/sbin/salzol
+install -m 644 "$mine/collect/server/publish.py" "$LIB/publish.py"
 [ -d "$H/venv" ] || python3 -m venv "$H/venv"
-"$H/venv/bin/pip" install -q --require-hashes -r "$H/work/collect/server/requirements.lock"
+"$H/venv/bin/pip" install -q --require-hashes -r "$mine/collect/server/requirements.lock"
 
 say "daily timer (off)"
 cat > /etc/systemd/system/salzol.service <<'U'
