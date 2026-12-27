@@ -9,7 +9,7 @@ carried, so a branch that really closed drops out (export.py also hides branches
 """
 import datetime as dt, os, sqlite3, sys
 
-HERE = os.path.dirname(os.path.abspath(__file__))
+HERE = os.environ.get("SALZOL_DATA") or os.path.dirname(os.path.abspath(__file__))
 MAX_AGE_DAYS = 7
 
 def carry(con, day):

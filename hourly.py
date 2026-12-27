@@ -145,7 +145,7 @@ def main():
     loaded = {r[0] for r in con.execute("SELECT name FROM loaded_files WHERE date=?", (day,))} or None
     slugs = [collect.slug_of(c) for c in a.chains] if a.chains else collect.all_chains()
     morning = morning_times(loaded)
-    if not os.environ.get("IL_PROXY"):
+    if not os.environ.get("IL_PROXY") and not collect.IN_ISRAEL:
         blocked = {collect.slug_of(c) for c in collect.BLOCKED_ABROAD}
         slugs = [s for s in slugs if s not in blocked]
         print("no IL_PROXY: the chains that block addresses outside Israel are left out")

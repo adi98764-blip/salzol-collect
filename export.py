@@ -11,7 +11,7 @@ Writes site_data/:
 Usage: python export.py [--date YYYY-MM-DD] [--min-stores 20]
 """
 import argparse, datetime, json, os, re, sqlite3
-HERE = os.path.dirname(os.path.abspath(__file__))
+HERE = os.environ.get("SALZOL_DATA") or os.path.dirname(os.path.abspath(__file__))
 # Eilat is a VAT-free area: its branches sell at about price/1.18, which looks like a deal next to the rest of
 # the chain. The Stores files have no VAT field; the city (CBS code 2600 or the name) is the only source.
 EILAT_CITY = {"2600", "אילת"}
@@ -85,42 +85,55 @@ def main():
         SELECT p.barcode, p.name, p.manufacturer, p.qty, p.unit, p.weighted, COUNT(*) n FROM prices x JOIN products p ON p.barcode=x.barcode
         WHERE x.date=? GROUP BY p.barcode HAVING n>=? ORDER BY n DESC""", (day, a.min_stores))]
     keep = {c["code"] for c in cat}
-    by_city = {}
     name_of = {c["code"]: (c["name"] or "") for c in cat}
     def first_word(n):
         w = re.findall(r"[\u0590-\u05FFA-Za-z]{2,}", n or "")
         return w[0] if w else ""
+    # One branch at a time, then one city at a time: all the cities together need about 4 GB of memory, more than a
+    # small server has. The branches of a city are read in (chain, store) order, the order of the prices table.
+    branches = con.execute("SELECT DISTINCT chain_id, store_id FROM prices WHERE date=? ORDER BY chain_id, store_id", (day,)).fetchall()
+    def branch_rows(chain, sid):
+        for code, price, upd, iname in con.execute("SELECT barcode, price, updated_at, item_name FROM prices "
+                "WHERE date=? AND chain_id=? AND store_id=? ORDER BY barcode", (day, chain, sid)):
+            if code not in keep:
+                continue
+            # short internal codes (fruit, vegetables, bakery) mean different things in different chains:
+            # keep them only when the branch's own item name starts like the catalog name
+            if (len(code) < 8 or code.startswith("729000000")) and first_word(iname) != first_word(name_of.get(code)):
+                continue
+            yield code, price, upd
     newest = {}  # branch -> newest price update day, to find closed branches
-    for chain, sid, code, price, upd, iname in con.execute(
-            "SELECT chain_id, store_id, barcode, price, updated_at, item_name FROM prices WHERE date=?", (day,)):
-        if code not in keep:
-            continue
-        # short internal codes (fruit, vegetables, bakery) mean different things in different chains:
-        # keep them only when the branch's own item name starts like the catalog name
-        if (len(code) < 8 or code.startswith("729000000")) and first_word(iname) != first_word(name_of.get(code)):
-            continue
-        key = f"{chain}-{sid}"
-        by_city.setdefault(city_of.get(key, "לא ידוע"), {}).setdefault(code, {})[key] = [price, upd]
-        u = upd_day(upd)
-        if u and u > newest.get(key, ""):
-            newest[key] = u
+    city_branches = {}  # only branches with at least one price that is kept
+    for chain, sid in branches:
+        key, new, some = f"{chain}-{sid}", "", False
+        for _, _, upd in branch_rows(chain, sid):
+            some = True
+            u = upd_day(upd)
+            if u and u > new:
+                new = u
+        if new:
+            newest[key] = new
+        if some:
+            city_branches.setdefault(city_of.get(key, "לא ידוע"), []).append((key, chain, sid))
     stale = stale_branches(newest)
     if stale:
         print(f"  ! {len(stale)} branches left out, newest price {STALE_BRANCH_DAYS}+ days older than their chain "
               "(closed branch): " + ", ".join(f"{k} {d}" for k, d in sorted(stale.items())))
-        for data in by_city.values():
-            for code in list(data):
-                for k in stale.keys() & data[code].keys():
-                    del data[code][k]
-                if not data[code]:
-                    del data[code]
-        by_city = {c: d for c, d in by_city.items() if d}
+        city_branches = {c: [b for b in l if b[0] not in stale] for c, l in city_branches.items()}
     index = {}
-    for i, (city, data) in enumerate(sorted(by_city.items())):
+    for i, city in enumerate(sorted(c for c, l in city_branches.items() if l)):
         fn = f"{i}.json"
         index[city] = fn
+        data = {}
+        for key, chain, sid in city_branches[city]:
+            for code, price, upd in branch_rows(chain, sid):
+                data.setdefault(code, {})[key] = [price, upd]
         with open(os.path.join(out, "city", fn), "w", encoding="utf-8") as f:
-            json.dump(data, f, ensure_ascii=False, separators=(",", ":"))
+            sep = "{"
+            for code, m in data.items():  # product by product: the text of a whole city is not held in memory
+                f.write(f"{sep}{json.dumps(code)}:{json.dumps(m, ensure_ascii=False, separators=(',', ':'))}")
+                sep = ","
+            f.write("}")
     # promotions for the most common products: {barcode: {store_key: [description, min_qty, discounted_price, discount_rate, club, end]}}
     top = {c["code"] for c in cat[:a.promo_top]}
     # The 6-field rows stay as they are (build.py and the agents unpack exactly 6). What they leave out goes to
@@ -129,6 +142,7 @@ def main():
     # "eilat": [Eilat branch keys]}. A chain not in reward_chains did not report RewardType (unknown, not 1).
     has_rt = any(r[1] == "reward_type" for r in con.execute("PRAGMA table_info(promos)"))
     promos, reward, rt_chains = {}, {}, set()
+    same = {}  # one list for equal rows (most branches of a chain have the same promotion), to save memory
     for chain, sid, desc, minq, dprice, drate, club, end, codes, rt in con.execute(
             "SELECT chain_id, store_id, description, min_qty, discounted_price, discount_rate, club_id, end, barcodes, "
             + ("reward_type" if has_rt else "NULL") + " FROM promos WHERE date=?", (day,)):
@@ -141,9 +155,10 @@ def main():
         rt = str(rt).strip() if rt is not None else ""
         if rt:
             rt_chains.add(chain)
+        row = (desc, minq, dprice, drate, isclub, (end or "").strip())
         for code in codes.split(","):
             if code in top:
-                promos.setdefault(code, {})[key] = [desc, minq, dprice, drate, isclub, (end or "").strip()]
+                promos.setdefault(code, {})[key] = same.setdefault(row, list(row))
                 if rt and rt != "1":
                     reward.setdefault(code, {})[key] = rt
                 elif key in reward.get(code, {}):
