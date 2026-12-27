@@ -12,7 +12,7 @@ Usage:
 import argparse, datetime as dt, gzip, io, os, re, sqlite3, sys, zipfile, shutil
 import xml.etree.ElementTree as ET
 
-HERE = os.path.dirname(os.path.abspath(__file__))
+HERE = os.environ.get("SALZOL_DATA") or os.path.dirname(os.path.abspath(__file__))  # where salzol.db and dumps/ are
 DB = os.path.join(HERE, "salzol.db")
 
 SCHEMA = """
@@ -219,6 +219,8 @@ DIR_SLUG = {v: k for k, v in SLUG_DIR.items()}
 # Portals that answer only Israeli addresses: without IL_PROXY they come from the Kaggle dataset (kaggle_import.py)
 BLOCKED_ABROAD = ["YAYNO_BITAN_AND_CARREFOUR", "SUPER_PHARM", "HAZI_HINAM", "VICTORY_NEW_SOURCE",
                   "MAHSANI_ASHUK_NEW_SOURCE", "HET_COHEN_NEW_SOURCE", "NETIV_HASED"]
+# The whole collection runs on a server in Israel (server/daily.sh): every portal is reached directly
+IN_ISRAEL = os.environ.get("SALZOL_IN_ISRAEL") == "1"
 PER_CHAIN_SECONDS = 20 * 60
 DOWNLOAD_THREADS = 4
 # Portals keep listing the last PriceFull of branches that closed months ago (Shufersal, Yellow, Super Yuda,
@@ -230,7 +232,7 @@ def all_chains():
     import israeli_prices as ilp
     slugs = [c.slug for c in ilp.list_chains() if c.implemented]
     # Netiv Hased has its own small adapter (netiv.py); its portal answers only Israeli addresses
-    if os.environ.get("IL_PROXY") and "nativ-hahesed" not in slugs:
+    if (os.environ.get("IL_PROXY") or IN_ISRAEL) and "nativ-hahesed" not in slugs:
         slugs.append("nativ-hahesed")
     return slugs
 
@@ -267,13 +269,10 @@ def download(dump_dir, chains):
                     if ft != T.STORES and r.published_at and r.published_at.replace(tzinfo=None) < too_old:
                         old += 1
                         continue
-                    if ft == T.STORES:
-                        # one portal can serve several chain ids (City Market: 7290058266241 and 7290058288090),
-                        # each with its own Stores file: keep the newest Stores file of every chain id
-                        m = FILE_CHAIN_RE.match(r.name)
-                        k = m.group(1) if m else ""
-                    else:
-                        k = r.store_id or ""
+                    # one portal can serve several chain ids (City Market: 7290058266241 and 7290058288090), each with
+                    # its own Stores file and its own branch numbers: keep the newest file of every chain id and branch
+                    m = FILE_CHAIN_RE.match(r.name)
+                    k = (m.group(1) if m else "", "" if ft == T.STORES else r.store_id or "")
                     if k not in best:
                         best[k] = r
             except Exception as e:

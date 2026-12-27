@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+# סל זול - runs the daily collection on the Israeli server. install.sh copies it to /usr/local/sbin (owned by root).
+#   salzol test     build the site from the prices already on the server, check it, publish nothing, reach no chain
+#   salzol on       start: every day at 07:47 (and 12:30, only when the morning did not publish). Closes SSH
+#   salzol off      stop. The site stays as it is
+#   salzol run      one full run now: collect, build, publish
+#   salzol status   is it on, and how the last run ended
+#   salzol ssh      open SSH again (from the server's console)
+set -euo pipefail
+H=${SALZOL_HOME:-/srv/salzol}; LIB=${SALZOL_LIB:-/usr/local/lib/salzol}
+[ "$(id -u)" = 0 ] || { echo "run with sudo"; exit 1; }
+as() { local u=$1; shift; (cd "$H" && HOME="$H/$([ "$u" = salzol-push ] && echo push || echo work)" runuser -u "$u" -- "$@"); }
+publish() { as salzol-push /usr/bin/python3 "$LIB/publish.py" "$@"; }
+# test and run typed by hand get the same limits as the timer's run
+limited() { [ -n "${SALZOL_LIMITED:-}" ] || SALZOL_LIMITED=1 exec systemd-run --quiet --scope --slice=salzol.slice nice -n 10 "$0" "$@"; }
+lock() { exec 9>/run/salzol.lock; flock -n 9 || { echo "another run is working now"; exit 0; }; }
+
+update_code() {   # GitHub down: work with the code that is already here
+  as salzol-work git -C "$H/work/collect" fetch -q --depth 1 origin main \
+    && as salzol-work git -C "$H/work/collect" reset -q --hard FETCH_HEAD || echo "! collector code not updated"
+}
+
+case "${1:-}" in
+test)
+  limited "$@"; lock; publish fetch
+  as salzol-work bash "$H/work/collect/server/daily.sh" test
+  publish check --any-day
+  echo "Test passed. Nothing was published." ;;
+run|scheduled)
+  [ "$1" = scheduled ] || limited "$@"
+  lock
+  if [ "$1" = scheduled ] && publish done-today; then echo "today's prices are already on the site"; exit 0; fi
+  result="failed"
+  finish() { publish report "$result" || echo "! the result was not saved to GitHub"; echo "result: $result"; }
+  trap finish EXIT
+  # two days of prices, the site's files and room to work
+  free=$(df -B1G --output=avail "$H" | tail -1)
+  [ "$free" -ge 4 ] || { result="failed: only ${free}GB free on the disk"; exit 1; }
+  publish fetch || echo "! site source not updated"
+  update_code
+  as salzol-work bash "$H/work/collect/server/daily.sh" collect || { result="failed: collect or build (salzol status shows the log)"; exit 1; }
+  publish push || { result="failed: not published, the site stays as it was"; exit 1; }
+  result="published" ;;
+on)
+  systemctl enable --now salzol.timer
+  ufw delete limit OpenSSH >/dev/null 2>&1 || true
+  echo "On. Next runs:"; systemctl list-timers salzol.timer --no-pager | head -3 ;;
+off)
+  systemctl disable --now salzol.timer; echo "Off. No collection will start by itself." ;;
+status)
+  echo "daily collection: $(systemctl is-enabled salzol.timer 2>/dev/null || true)"
+  journalctl -u salzol.service -n "${2:-40}" --no-pager -o cat ;;
+ssh)
+  ufw limit OpenSSH ;;
+*) sed -n '2,8p' "$0"; exit 1 ;;
+esac
