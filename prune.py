@@ -12,9 +12,9 @@ collection downloaded and uploaded all of it again. After export.py this script:
        - stores, products, sizes and runs as they are.
 Must run after export.py: export.py turns each new day into history points before its raw prices go.
 
-Usage: python prune.py [--db salzol.db] [--out .] [--keep-days 400] [--no-vacuum]
+Usage: python prune.py [--db salzol.db] [--out .] [--keep-days 400] [--rebuild]
 """
-import argparse, datetime as dt, gzip, os, shutil, sqlite3
+import argparse, datetime as dt, gzip, os, re, shutil, sqlite3
 
 def mb(b):
     return f"{b / 1048576:.0f}MB"
@@ -44,13 +44,38 @@ def write_changes(con, path, day, prev):
     print(f"{day}: {n_ch:,} price rows changed since {prev}, {n_cp:,} promotion rows -> "
           f"{os.path.basename(path)}.gz ({mb(os.path.getsize(path + '.gz'))})")
 
+def rebuild(con, db, day, since):
+    """salzol.db without the older days, written as a new file that then takes its place."""
+    new = db + ".new"
+    if os.path.exists(new):
+        os.remove(new)
+    con.execute("ATTACH ? AS n", (new,))
+    con.execute("PRAGMA n.journal_mode=OFF")   # a half-written copy is thrown away, it needs no rollback file
+    keep = {"prices": ("date=?", day), "promos": ("date=?", day), "loaded_files": ("date=?", day), "hist_points": ("date>=?", since)}
+    for t, sql in con.execute("SELECT name, sql FROM main.sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").fetchall():
+        con.execute(re.sub(r"^CREATE TABLE ", "CREATE TABLE n.", sql, count=1))
+        where, arg = keep.get(t, ("1", None))
+        con.execute(f"INSERT INTO n.{t} SELECT * FROM main.{t} WHERE {where}", () if arg is None else (arg,))
+        a, b = (con.execute(f"SELECT COUNT(*) FROM {x}", y).fetchone()[0] for x, y in
+                ((f"main.{t} WHERE {where}", () if arg is None else (arg,)), (f"n.{t}", ())))
+        if a != b:
+            raise SystemExit(f"copy of {t}: {b} rows instead of {a}")
+    for (sql,) in con.execute("SELECT sql FROM main.sqlite_master WHERE type='index' AND sql IS NOT NULL").fetchall():
+        con.execute(re.sub(r"^CREATE INDEX ", "CREATE INDEX n.", sql, count=1))
+    con.commit()
+    con.execute("DETACH n")
+    con.close()
+    with open(new, "rb") as f:
+        os.fsync(f.fileno())
+    os.replace(new, db)
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--db", default=os.path.join(os.environ.get("SALZOL_DATA") or os.path.dirname(os.path.abspath(__file__)), "salzol.db"))
     ap.add_argument("--out", default=".")
     ap.add_argument("--keep-days", type=int, default=400)   # history points to keep (export.py shows 120 days)
-    ap.add_argument("--no-vacuum", action="store_true",
-                    help="leave the freed space inside salzol.db for the next day (VACUUM needs twice the file's size free)")
+    ap.add_argument("--rebuild", action="store_true", help="copy what stays to a new file instead of deleting: "
+                    "much faster on a server with little memory, and salzol.db is replaced only when the copy is whole")
     a = ap.parse_args()
 
     con = sqlite3.connect(a.db)
@@ -75,17 +100,16 @@ def main():
                           "AND date NOT IN (SELECT date FROM hist_skipped)").fetchone()[0]
     if missing:
         raise SystemExit(f"{missing} day(s) of prices have no history points yet: run export.py first")
-    # store by store: one big delete keeps a copy of everything it touches on the disk until it ends
-    for t in ("prices", "promos"):
-        for d, chain, sid in con.execute(f"SELECT DISTINCT date, chain_id, store_id FROM {t} WHERE date<?", (day,)).fetchall():
-            con.execute(f"DELETE FROM {t} WHERE date=? AND chain_id=? AND store_id=?", (d, chain, sid))
-            con.commit()
+    if a.rebuild:
+        rebuild(con, a.db, day, since)
+        print(f"salzol.db {mb(before)} -> {mb(os.path.getsize(a.db))}"); return
+    con.execute("DELETE FROM prices WHERE date<?", (day,))
+    con.execute("DELETE FROM promos WHERE date<?", (day,))
     con.execute("DELETE FROM hist_points WHERE date<?", (since,))
     if "loaded_files" in have:  # names of the full files collect.py loaded (hourly.py skips them); only today's matter
         con.execute("DELETE FROM loaded_files WHERE date<?", (day,))
     con.commit()
-    if not a.no_vacuum:
-        con.execute("VACUUM")
+    con.execute("VACUUM")
     con.close()
     after = os.path.getsize(a.db)
     print(f"salzol.db {mb(before)} -> {mb(after)}")

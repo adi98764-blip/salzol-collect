@@ -269,13 +269,10 @@ def download(dump_dir, chains):
                     if ft != T.STORES and r.published_at and r.published_at.replace(tzinfo=None) < too_old:
                         old += 1
                         continue
-                    if ft == T.STORES:
-                        # one portal can serve several chain ids (City Market: 7290058266241 and 7290058288090),
-                        # each with its own Stores file: keep the newest Stores file of every chain id
-                        m = FILE_CHAIN_RE.match(r.name)
-                        k = m.group(1) if m else ""
-                    else:
-                        k = r.store_id or ""
+                    # one portal can serve several chain ids (City Market: 7290058266241 and 7290058288090), each with
+                    # its own Stores file and its own branch numbers: keep the newest file of every chain id and branch
+                    m = FILE_CHAIN_RE.match(r.name)
+                    k = (m.group(1) if m else "", "" if ft == T.STORES else r.store_id or "")
                     if k not in best:
                         best[k] = r
             except Exception as e:

@@ -31,7 +31,7 @@ rm -rf "$SALZOL_DATA/site_data"   # city files are numbered: a leftover from yes
 
 if [ "$MODE" = collect ]; then
   step "trim the database"
-  "$PY" "$CODE/prune.py" --out "$W/changes" --no-vacuum || echo "! prune.py failed: the database was not trimmed"
+  "$PY" "$CODE/prune.py" --out "$W/changes" --rebuild || echo "! prune.py failed: the database was not trimmed"
   "$PY" "$CODE/server/history.py" save "$W/report/history" || echo "! history backup not written"
   # the daily archive of changed prices: the newest 30 stay on the server
   find "$W/changes" -name 'changes-*.db.gz' | sort | head -n -30 | xargs -r rm -f
