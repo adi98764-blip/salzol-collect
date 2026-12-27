@@ -29,7 +29,7 @@ if os.environ.get("FAKE_DB"):
             local.con = sqlite3.connect(f"file:{os.environ['FAKE_DB']}?mode=ro", uri=True)
         return local.con
 
-    IDS = [r[0] for r in db().execute("SELECT DISTINCT chain_id FROM stores")]
+    IDS = [r[0] for r in db().execute("SELECT DISTINCT chain_id FROM prices UNION SELECT DISTINCT chain_id FROM stores")]
     BRANCHES = {i: [r[0] for r in db().execute("SELECT DISTINCT store_id FROM prices WHERE date=(SELECT MAX(date) FROM prices) AND chain_id=?", (i,))] for i in IDS}
     DAY = db().execute("SELECT MAX(date) FROM prices").fetchone()[0]
     TAKEN = set(CHAINS.values())
