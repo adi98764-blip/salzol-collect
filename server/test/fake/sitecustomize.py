@@ -58,8 +58,12 @@ if os.environ.get("FAKE_DB"):
                     x.append("<Item>" + tag("PriceUpdateDate", upd) + tag("ItemCode", code) + tag("ItemName", nm) + tag("ManufacturerName", man) + tag("UnitQty", u) + tag("Quantity", q)
                              + tag("UnitOfMeasure", uom) + tag("bIsWeighted", w) + tag("QtyInPackage", qp) + tag("ItemPrice", p) + tag("UnitOfMeasurePrice", up) + "</Item>")
             else:
-                for pid, d, s, e, mn, mx, dp, dr, mp, club, cou, codes, rt in db().execute("""SELECT promo_id, description, start, end, min_qty, max_qty, discounted_price, discount_rate,
-                        min_purchase, club_id, coupon, barcodes, reward_type FROM promos WHERE date=? AND chain_id=? AND store_id=?""", (DAY, chain, sid)):
+                rows = db().execute("""SELECT promo_id, description, start, end, min_qty, max_qty, discounted_price, discount_rate,
+                        min_purchase, club_id, coupon, barcodes, reward_type FROM promos WHERE date=? AND chain_id=? AND store_id=?""", (DAY, chain, sid)).fetchall()
+                if chain == CHAINS["super-pharm"] and not rows:   # its promotions were never collected (too large): make up as many as a big chain has
+                    codes = [r[0] for r in db().execute("SELECT barcode FROM prices WHERE date=? AND chain_id=? AND store_id=? LIMIT 6000", (DAY, chain, sid))]
+                    rows = [(f"t{i}", "מבצע בדיקה", "2026-01-01 00:00", "2027-12-31 23:59", 1, 0, 0.5, None, None, "0", 0, ",".join(codes[i * 3:i * 3 + 12]), "1") for i in range(2000)]
+                for pid, d, s, e, mn, mx, dp, dr, mp, club, cou, codes, rt in rows:
                     x.append("<Promotion>" + tag("PromotionId", pid) + tag("PromotionDescription", d) + tag("PromotionStartDateTime", (s or "").strip()) + tag("PromotionEndDateTime", (e or "").strip())
                              + tag("MinQty", mn) + tag("MaxQty", mx) + tag("DiscountedPrice", dp) + tag("DiscountRate", dr) + tag("MinPurchaseAmnt", mp) + tag("ClubId", club) + tag("IsCoupon", cou)
                              + tag("RewardType", rt) + "<Items>" + "".join(f"<Item><ItemCode>{escape(c)}</ItemCode></Item>" for c in (codes or "").split(",") if c) + "</Items></Promotion>")
