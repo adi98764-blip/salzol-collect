@@ -103,15 +103,15 @@ done
 DATA=$H/work/data
 if [ ! -s "$DATA/salzol.db" ]; then
   say "the prices collected so far (from our own GitHub release, about 1 GB)"
-  work mkdir -p "$DATA"
+  work mkdir -p "$DATA"; parts=$(mktemp)
   curl -fsS "$API/releases/tags/history" | python3 -c '
 import json, re, sys
 a = {x["name"]: x["browser_download_url"] for x in json.load(sys.stdin)["assets"]}
 p = sorted(n for n in a if re.fullmatch(r"salzol-\d{8,12}\.db\.gz\.part-\d\d", n))
 last = p[-1].split(".part-")[0]
-print("\n".join(a[n] for n in p if n.startswith(last + ".part-")))' > /tmp/salzol-parts
-  while read -r u; do curl -fsSL --retry 4 "$u"; done < /tmp/salzol-parts | gunzip | work tee "$DATA/salzol.db.new" > /dev/null
-  work mv "$DATA/salzol.db.new" "$DATA/salzol.db"; rm -f /tmp/salzol-parts
+print("\n".join(a[n] for n in p if n.startswith(last + ".part-")))' > "$parts"
+  while read -r u; do curl -fsSL --retry 4 "$u"; done < "$parts" | gunzip | work tee "$DATA/salzol.db.new" > /dev/null
+  work mv "$DATA/salzol.db.new" "$DATA/salzol.db"; rm -f "$parts"
 fi
 
 echo
