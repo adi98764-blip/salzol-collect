@@ -53,8 +53,7 @@ install -m 644 "$mine/collect/server/publish.py" "$LIB/publish.py"
 "$H/venv/bin/pip" install -q --require-hashes -r "$mine/collect/server/requirements.lock"
 
 say "daily timer (off)"
-# The collection always gives way: another service on this server (Shuki's voice engine, installed by its own project
-# as its own user) gets the processor and the disk first, and keeps its memory. 1.8 GB is what the full run was tested with.
+# The collection gives way to everything else on the server, and cannot take all of its memory (1.8 GB is what the full run was tested with)
 cat > /etc/systemd/system/salzol.slice <<'U'
 [Unit]
 Description=Salzol daily collection, behind every other service

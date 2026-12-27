@@ -24,8 +24,6 @@ published under the Food Act, with a dated price history. The whole daily job ru
   `history/`. A site built by hand must take `order.json` from there and save the new one there.
 - All chains come from their own portals; the Kaggle dataset is not used. The last 30 `changes-*.db.gz` stay on the server.
 - A new server gets the price history back with `server/history.py load <folder>`.
-- Another service on the same server (the voice engine) runs as its own user and unit, outside `salzol.slice`, and is
-  reached through an outgoing tunnel: the firewall accepts nothing from the internet.
 - Tests, none of which reaches a chain or GitHub: `python3 server/test/test_publish.py`, and a full run with the fake
   portals of `server/test/fake/`.
 
