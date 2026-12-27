@@ -11,6 +11,8 @@ H=${SALZOL_HOME:-/srv/salzol}; LIB=${SALZOL_LIB:-/usr/local/lib/salzol}
 [ "$(id -u)" = 0 ] || { echo "run with sudo"; exit 1; }
 as() { local u=$1; shift; (cd "$H" && HOME="$H/$([ "$u" = salzol-push ] && echo push || echo work)" runuser -u "$u" -- "$@"); }
 publish() { as salzol-push /usr/bin/python3 "$LIB/publish.py" "$@"; }
+# test and run typed by hand get the same limits as the timer's run
+limited() { [ -n "${SALZOL_LIMITED:-}" ] || SALZOL_LIMITED=1 exec systemd-run --quiet --scope --slice=salzol.slice nice -n 10 "$0" "$@"; }
 lock() { exec 9>/run/salzol.lock; flock -n 9 || { echo "another run is working now"; exit 0; }; }
 
 update_code() {   # GitHub down: work with the code that is already here
@@ -20,11 +22,12 @@ update_code() {   # GitHub down: work with the code that is already here
 
 case "${1:-}" in
 test)
-  lock; publish fetch
+  limited "$@"; lock; publish fetch
   as salzol-work bash "$H/work/collect/server/daily.sh" test
   publish check --any-day
   echo "Test passed. Nothing was published." ;;
 run|scheduled)
+  [ "$1" = scheduled ] || limited "$@"
   lock
   if [ "$1" = scheduled ] && publish done-today; then echo "today's prices are already on the site"; exit 0; fi
   result="failed"
