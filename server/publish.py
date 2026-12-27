@@ -4,7 +4,7 @@
 It never runs code from the site or from the collection: it takes the finished files, checks them, and pushes them.
 install.sh copies it to /usr/local/lib/salzol (owned by root), so a change in the repository does not change it here.
 
-Usage: publish.py fetch                  bring main (the site's source) and the product order
+Usage: publish.py fetch                  bring release (the site's approved source) and the product order
        publish.py check [--any-day]      check the built site against the live one, push nothing
        publish.py push                   check, then push to site-live (and to nisayon when it is a copy of site-live)
        publish.py report <text>          save the run's result to the private branch server-state
@@ -19,10 +19,15 @@ REMOTE = os.environ.get("SALZOL_REMOTE", "git@github.com:adi98764-blip/salzol-pr
 PUSH, SITE, WORK = f"{H}/push", f"{H}/site", f"{H}/work"
 REPO, BUILD = f"{PUSH}/repo.git", f"{WORK}/build"
 OUT, STATE = f"{BUILD}/out", f"{PUSH}/state.json"
+# The site's code as Adi approved it. main moves on before she sees it, so the server never builds main.
+SOURCE = "release"
 BOT = ["-c", "user.name=salzol-server", "-c", "user.email=salzol-server@users.noreply.github.com"]
 # A site with far fewer branches, chains or products than the live one is a broken collection, not news.
 MIN_STORES, MIN_PRODUCTS, MAX_CHAINS_LOST = 0.8, 0.9, 2
 MAX_FILE, MAX_FILES = 25 * 2**20, 20000   # limits of Cloudflare Pages
+
+class NoBranch(RuntimeError):
+    """GitHub answered, but a branch we need is not there."""
 
 def today():
     return dt.datetime.now(ZoneInfo("Asia/Jerusalem")).date().isoformat()
@@ -46,14 +51,14 @@ def sha(ref):
     except RuntimeError:
         return None
 
-def fetch_refs(must=("main", "site-live")):
+def fetch_refs(must=(SOURCE, "site-live")):
     if not os.path.isdir(REPO):
         subprocess.run(["git", "init", "-q", "--bare", REPO], check=True)
     have = {l.split("refs/heads/")[1] for l in git("ls-remote", "--heads", REMOTE, tries=4).decode().splitlines()}
     for b in must:
         if b not in have:
-            raise RuntimeError(f"no branch {b} in the repository")
-    refs = [b for b in ("main", "site-live", "nisayon", "server-state") if b in have]
+            raise NoBranch(f"no branch {b} in the repository")
+    refs = [b for b in (SOURCE, "site-live", "nisayon", "server-state") if b in have]
     git("fetch", "-q", "--depth", "1", "--no-tags", REMOTE, *[f"+refs/heads/{b}:refs/remotes/o/{b}" for b in refs], tries=4)
     for b in {"nisayon", "server-state"} - have:
         if sha(f"refs/remotes/o/{b}"):
@@ -71,7 +76,7 @@ def fetch():
     fetch_refs()
     new = f"{SITE}/src.new"
     shutil.rmtree(new, ignore_errors=True)
-    with tarfile.open(fileobj=io.BytesIO(git("archive", "refs/remotes/o/main", "site", "realbuild"))) as t:
+    with tarfile.open(fileobj=io.BytesIO(git("archive", f"refs/remotes/o/{SOURCE}", "site", "realbuild"))) as t:
         t.extractall(new, filter="data")
     shutil.rmtree(f"{SITE}/src", ignore_errors=True)
     os.replace(new, f"{SITE}/src")
@@ -84,7 +89,7 @@ def fetch():
     if len(json.loads(order)) < 1000:
         raise RuntimeError("order.json is too short")
     write(f"{SITE}/order.json", order)
-    print(f"site source: main {sha('refs/remotes/o/main')[:7]}, live now: {sha('refs/remotes/o/site-live')[:7]}")
+    print(f"site source: {SOURCE} {sha(f'refs/remotes/o/{SOURCE}')[:7]}, live now: {sha('refs/remotes/o/site-live')[:7]}")
 
 def real(b):
     s = b.decode("utf-8")
@@ -230,7 +235,7 @@ def main():
         else: sys.exit(__doc__)
     except (RuntimeError, OSError, ValueError, KeyError) as e:
         print(f"! {e}", file=sys.stderr)
-        return 1
+        return 3 if isinstance(e, NoBranch) else 1
     return 0
 
 if __name__ == "__main__":

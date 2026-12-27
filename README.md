@@ -11,13 +11,15 @@ published under the Food Act, with a dated price history. The whole daily job ru
 
 | step | file | user |
 | --- | --- | --- |
-| site source (`main` of salzol-prices) and product order | `server/publish.py fetch` | salzol-push |
+| site source (`release` of salzol-prices) and product order | `server/publish.py fetch` | salzol-push |
 | collect, carry forward, export, trim, build the site | `server/daily.sh` | salzol-work |
 | check against the live site, push to `site-live` and `nisayon` | `server/publish.py push` | salzol-push |
 | result, log, product order, price history | `server/publish.py report` | salzol-push |
 
 - Only salzol-push can read the GitHub key (a deploy key of salzol-prices, made on the server). It runs a fixed copy of
   `publish.py`, never code from the site, the collector or a package.
+- The site is built from the branch `release` of salzol-prices, never from `main`. `release` moves only together with a
+  version of the site that Adi approved (or back, together with a rollback); the server changes only the prices.
 - A site is not published when its prices are not from today, when it lost 20% of the branches, 10% of the products or
   more than two chains, or when someone else published during the run. The live site then stays as it is.
 - The run's result is in the private branch `server-state` of salzol-prices: `status.json`, `collect.log`, `order.json`,

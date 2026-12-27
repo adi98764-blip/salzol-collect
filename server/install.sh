@@ -102,7 +102,10 @@ K=$H/push/.ssh/id_ed25519
 [ -f "$K" ] || runuser -u salzol-push -- ssh-keygen -q -t ed25519 -N '' -C salzol-server -f "$K"
 # GitHub's own server keys, over HTTPS, so the first connection cannot be intercepted
 curl -fsS https://api.github.com/meta | python3 -c 'import json,sys; print("\n".join("github.com "+k for k in json.load(sys.stdin)["ssh_keys"]))' > "$H/push/.ssh/known_hosts"
-until (cd "$H" && runuser -u salzol-push -- /usr/bin/python3 "$LIB/publish.py" fetch); do
+while true; do
+  rc=0; (cd "$H" && runuser -u salzol-push -- /usr/bin/python3 "$LIB/publish.py" fetch) || rc=$?
+  [ "$rc" != 0 ] || break
+  [ "$rc" != 3 ] || { echo "The key works. The branch named above has to be made in salzol-prices first; then run install.sh again."; exit 1; }
   echo
   echo "Paste this line in GitHub: https://github.com/adi98764-blip/salzol-prices/settings/keys/new"
   echo "Title: salzol-server. Tick 'Allow write access'. Then press Add key."

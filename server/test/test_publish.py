@@ -59,10 +59,12 @@ def ok(what, cond, info=""):
 
 sh("git", "init", "-q", "--bare", f"{T}/remote.git")
 for d in (pub.PUSH, pub.SITE, pub.WORK): os.makedirs(d)
-branch("main", main_branch)
+branch("main", lambda d: (main_branch(d), open(f"{d}/site/index.html", "w").write("not approved")))
 branch("site-live", lambda d: site(d, "2026-01-01"))
 sh("git", "--git-dir", f"{T}/remote.git", "branch", "-f", "nisayon", "site-live")
 live = head("site-live")
+rc, o = run("fetch"); ok("no release branch: stops with its own exit code, main is not used instead", rc == 3 and "no branch release" in o and not os.path.exists(f"{pub.SITE}/src"), o)
+branch("release", main_branch)
 rc, o = run("fetch"); ok("fetch: site source and product order arrive", rc == 0 and len(json.load(open(f"{pub.SITE}/order.json"))) == 1200, o)
 
 for what, k, word in [
@@ -77,10 +79,12 @@ built(); os.remove(f"{pub.OUT}/real.js.br"); rc, o = run("push"); ok("refused: a
 built(date="2026-01-02"); rc, o = run("check", "--any-day"); ok("test mode accepts an older day and pushes nothing", rc == 0 and head("site-live") == live, o)
 ok("nothing published today yet", run("done-today")[0] == 1)
 
+ok("the site is built from release, not from main", open(f"{pub.SITE}/src/site/index.html").read() == "<html>")
+approved = head("release")
 built(mark="1"); rc, o = run("push"); first = head("site-live")
 ok("a good site is published, the trial site with it", rc == 0 and first != live and head("nisayon") == first, o)
 ok("one version without older ones behind it", sh("git", "--git-dir", f"{T}/remote.git", "rev-list", "--count", "site-live") == "1")
-ok("main is untouched", rc == 0 and sh("git", "--git-dir", f"{T}/remote.git", "log", "-1", "--format=%s", "main") == "t")
+ok("main and release are untouched", rc == 0 and head("release") == approved and sh("git", "--git-dir", f"{T}/remote.git", "log", "-1", "--format=%s", "main") == "t")
 ok("the second run of the day has nothing to do", run("done-today")[0] == 0)
 
 branch("site-live", lambda d: site(d, pub.today(), mark="by hand"), "2"); other = head("site-live")
